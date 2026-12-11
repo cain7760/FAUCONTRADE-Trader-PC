@@ -14,10 +14,10 @@ function evaluate(name, context = {}) {
   const source = descriptor.scriptSetup.content.slice(node.start, node.end)
   return new Function(...Object.keys(context), source + '\nreturn ' + name)(...Object.values(context))
 }
-const expected = ['未报', '待报', '已报', '待改', '待撤', '部撤', '撤单', '部成', '全成', '拒单', '异常']
+const expected = ['未报', '待报', '已报', '待改', '待撤', '部撤', '撤单', '部成', '全成', '拒单', '异常', '交易取消']
 const orderStatusMachine = evaluate('orderStatusMachine')
 
-test('所有订单状态和筛选严格使用新十项业务状态及异常', () => {
+test('所有订单状态和筛选包含交易取消', () => {
   assert.deepEqual(orderStatusMachine, expected)
   const options = evaluate('orderStatusOptions', { orderStatusMachine })
   assert.deepEqual(options.map(option => option.value), expected)
@@ -37,6 +37,7 @@ test('所有演示订单使用有效状态，拒单与异常保留独立样本�
   assert.equal(visual('异常').tone, 'exception')
   assert.equal(visual('待改').tone, 'review')
   assert.equal(visual('部撤').tone, 'draft')
+  assert.deepEqual(visual('交易取消'), visual('撤单'))
 })
 
 test('仅异常系统单允许转手工，拒单和手工单不可转，改撤门禁不变', () => {
@@ -95,4 +96,43 @@ test('实际撤单逻辑写入撤单或部撤，已成交数量保持不变', ()
     assert.equal(row.filledQuantity, filledQuantity)
     assert.equal(row.reportQuantity, 0)
   }
+})
+
+test('取消最后一笔客户成交保留原委托、移除关联持仓，部分取消及重新绑定保留有效数量', () => {
+  const original = { id: 'original', account: 'TZS_T1', code: '000020', name: '深华发 A', market: 'SZ',
+    orderNo: 'WT-ORIGINAL', orderTime: '2026-12-07 09:32:00', quantity: 100, filledQuantity: 100, status: '全成', price: 13.7 }
+  const other = { id: 'other', account: 'TZS_T0', code: '000020', qty: 100 }
+  const demoOrders = { value: [original] }
+  const syncedHtPositions = { value: [other] }
+  const record = evaluate('recordHtDealInEquity', {
+    demoOrders, syncedHtPositions, accountId: { value: 'TZS_T0' }, accounts: [{ id: 'TZS_T1' }],
+    channelSources: { customer: 'customer' }, numericValue: Number, number: String, money: String,
+    enrichOrder: order => order, timestampNow: () => '2026-12-07 10:32:00',
+  })
+  const order = {
+    id: 'ht-1', sourceOrderId: original.id, orderNo: 'HT001', account: 'TRS_T1 - 自营二号', code: '000020.SZ', underlying: '深华发 A',
+    direction: '买入', price: 13.7, quantity: 100, dealRecords: [{ dealNo: 'CJ001', quantity: 40 }],
+  }
+  const deal = { dealNo: 'CJ001', customerPrice: 13.7 }
+  record({ order, deal, quantity: 40, bindingCancelled: true })
+  assert.equal(demoOrders.value[0].status, '部成')
+  assert.deepEqual(syncedHtPositions.value.map(row => row.qty), [40, 100])
+
+  order.dealRecords = []
+  record({ order, deal: {}, quantity: 0, bindingCancelled: true, cancelledDeal: { dealNo: 'CJ001', quantity: 40, price: 13.7 } })
+  const cancelled = demoOrders.value[0]
+  assert.equal(demoOrders.value.length, 1)
+  assert.equal(cancelled.id, original.id)
+  assert.equal(cancelled.orderNo, original.orderNo)
+  assert.equal(cancelled.orderTime, original.orderTime)
+  assert.equal(cancelled.quantity, 100)
+  assert.equal(cancelled.filledQuantity, 0)
+  assert.equal(cancelled.status, '交易取消')
+  assert.deepEqual(syncedHtPositions.value, [other])
+
+  order.dealRecords = [{ dealNo: 'CJ002', quantity: 100 }]
+  record({ order, deal: { ...deal, dealNo: 'CJ002' }, quantity: 100, keepWorkspace: true })
+  assert.equal(demoOrders.value[0].status, '全成')
+  assert.equal(demoOrders.value[0].orderNo, original.orderNo)
+  assert.equal(syncedHtPositions.value[0].account, original.account)
 })

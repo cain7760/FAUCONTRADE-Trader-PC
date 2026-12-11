@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } f
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CircleClose, Close, EditPen, More } from '@element-plus/icons-vue'
 import SettingsMenuIcon from '../../SettingsMenuIcon.vue'
-import { accounts, accountTypes, brokerAccounts } from './fixtures'
+import { accounts, accountTypes, brokerAccounts, customerFrameworks } from './fixtures'
 import { marketInstruments, variantRows, zeroAvailablePosition, variants, money, signedMoney, number, price as formatPrice } from './variantData'
 import { channelSources } from './channelSource'
 import { instructionStatusLabel } from './instructionStatus'
@@ -125,12 +125,12 @@ const conversionRemark = ref('')
 const historyVisible = ref(false), historyRecord = ref(null)
 const tableRefreshKey = ref(0)
 const trsPoolExportRows = ref([])
-const orderStatusMachine = ['未报', '待报', '已报', '待改', '待撤', '部撤', '撤单', '部成', '全成', '拒单', '异常']
+const orderStatusMachine = ['未报', '待报', '已报', '待改', '待撤', '部撤', '撤单', '部成', '全成', '拒单', '异常', '交易取消']
 const orderStatusOptions = orderStatusMachine.map((status, index) => ({ key: index, label: status, value: status }))
-const demoOrderStatuses = ['撤单', '待撤', '全成', '部成', '已报', '待报', '待改', '拒单', '拒单', '未报', '待报', '待报', '待改', '全成', '待报', '异常']
+const demoOrderStatuses = ['撤单', '待撤', '全成', '部成', '部成', '待报', '待改', '拒单', '拒单', '未报', '待报', '待报', '待改', '全成', '待报', '异常']
 const amountOrderIndices = new Set([2, 3, 6, 11])
 const demoOrderDate = marketClock().date
-const demoInstructionStatusCodes = ['6', '3', '8', '7', '2', '1', 'A', '9', '9', '0', '3', '2', '1', '8', '9', '0']
+const demoInstructionStatusCodes = ['6', '3', '8', '7', '7', '1', 'A', '9', '9', '0', '3', '2', '1', '8', '9', '0']
 function demoInstructionDetails(order) {
   if (!['2', '3', '6', '7', '8', 'A'].includes(order.instructionStatusCode)) return { entrustments: [], deals: [] }
   const lots = order.quantity / 100
@@ -154,6 +154,11 @@ function demoInstructionDetails(order) {
   })
   const deals = entrustments.filter(row => row.filledQuantity > 0).map((row, index) => ({ ...row, index: index + 1 }))
   return { entrustments, deals }
+}
+const demoAllocationCustomers = {
+  'seed-1': { customer: '星澜资产', customerCode: 'CUS-DEMO-001', customerFramework: customerFrameworks.pricePreference.name, assets: '96,420,000.00', available: '23,860,000.00' },
+  'seed-3': { customer: '知远资产', customerCode: 'CUS-DEMO-003', customerFramework: customerFrameworks.pricePreference.name, assets: '128,560,000.00', available: '46,250,000.00' },
+  'seed-5': { customer: '云川投资', customerCode: 'CUS-DEMO-005', customerFramework: customerFrameworks.pricePreference.name, assets: '83,750,000.00', available: '18,320,000.00' },
 }
 const demoOrders = ref(demoOrderStatuses.map((status, index) => {
   const instrument = variantRows[index % variantRows.length]
@@ -182,7 +187,7 @@ const demoOrders = ref(demoOrderStatuses.map((status, index) => {
     marginRate: 40, feedback: status === '拒单' ? '订单已被拒绝' : filledQuantity ? status === '全成' ? '全部成交回报已接收。' : '部分成交回报已接收，剩余数量继续挂单。' : '',
     market: instrument.market, orderTime: `${demoOrderDate} 09:${String(30 + index).padStart(2, '0')}:00`,
   }
-  return { ...order, ...demoInstructionDetails(order) }
+  return { ...order, ...demoInstructionDetails(order), demoAllocationCustomer: demoAllocationCustomers[order.id] }
 }))
 const syncedHtPositions = ref([])
 const syncOrderClose = useOrderSessionExpiry(demoOrders, { demoMode: tradingTimeMode, onTick: processLunchOperations })
@@ -279,14 +284,15 @@ const instruments = computed(() => {
 })
 const emptySelected = { code: '', market: '', name: '请选择下单标的', price: null, cost: null, change: 0, available: 0 }
 const selected = computed(() => instruments.value.find(p => p.code === selectedCode.value) || marketInstruments.find(p => p.code === selectedCode.value) || emptySelected)
-const { traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary, traderSecondaryCollapsed, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol, trsTicketInstruments, openTrsOrderTicket, acceptTrsOrder } = useTraderCenterSession({ selected, acceptOrder })
+const { traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol, trsTicketInstruments, openTrsOrderTicket, acceptTrsOrder } = useTraderCenterSession({ selected, acceptOrder })
 const allPositionRows = computed(() => {
   const baseRows = variantRows.flatMap(position => accounts.map((_, index) => {
     const brokerAccount = brokerAccounts[index % brokerAccounts.length]
     return { ...accountPosition(position, index), brokerAccountId: brokerAccount.id, brokerAccountLabel: brokerAccount.name }
   }))
   baseRows.push({ ...zeroAvailablePosition, brokerAccountId: brokerAccounts[0].id, brokerAccountLabel: brokerAccounts[0].name })
-  const syncedKeys = new Set(syncedHtPositions.value.map(row => `${row.account}:${row.code}`))
+  const replacedDemoPositions = demoOrders.value.filter(row => row.status === '交易取消' && row.hasDemoCustomerPosition)
+  const syncedKeys = new Set([...syncedHtPositions.value, ...replacedDemoPositions].map(row => `${row.account}:${row.code}`))
   return [...syncedHtPositions.value, ...baseRows.filter(row => !syncedKeys.has(`${row.account}:${row.code}`))]
 })
 const allRows = computed(() => allPositionRows.value.filter(row => effectiveAccountIds.value.includes(row.account)))
@@ -615,7 +621,7 @@ function invertOrderStatuses() { const selected = new Set(orderFilters.value.sta
 function orderRowClassName({ row }) { return row.status === '异常' ? 'order-row-exception' : '' }
 function orderStatusVisual(status) {
   if (status === '异常') return { tone: 'exception', path: 'M8 2.5 14 13H2L8 2.5Zm0 3.5v3m0 2v.5' }
-  if (['部撤', '撤单'].includes(status)) return { tone: 'draft', path: 'M4 4l8 8M12 4 4 12' }
+  if (['部撤', '撤单', '交易取消'].includes(status)) return { tone: 'draft', path: 'M4 4l8 8M12 4 4 12' }
   if (status === '全成') return { tone: 'success', path: 'm3.5 8 2.8 2.8L12.5 5' }
   if (status.includes('部成')) return { tone: 'partial', path: 'M8 3a5 5 0 1 0 5 5H8z' }
   if (status === '已报') return { tone: 'reported', path: 'M8 12V4M5 7l3-3 3 3M4 12v1h8v-1' }
@@ -665,32 +671,62 @@ function acceptOrder(order, { skipHtSync = false } = {}) {
   publishTransactionMessage({ name: order.name, code: order.code, status: '订单已提交', quantity: order.quantity, quantityLabel: '订单数量', title: '订单提交成功' })
 }
 function numericValue(value) { return Number(String(value ?? '').replace(/[^\d.-]/g, '')) || 0 }
-function recordHtDealInEquity({ order, deal, quantity }) {
-  const account = accountId.value
-  const [code, suffix] = String(order.code || '').split('.')
-  const customerPrice = numericValue(deal.customerPrice)
-  const filledQuantity = Number(quantity) || numericValue(order.quantity)
-  const value = customerPrice * filledQuantity
+function recordHtDealInEquity({ order, deal, quantity, bindingCancelled = false, cancelledDeal = null, keepWorkspace = false }) {
   const id = `ht-deal-${order.id}`
-  const position = {
-    id, code, name: order.underlying, market: suffix === 'SH' ? 'SH' : 'SZ', price: customerPrice, cost: customerPrice, change: 0,
-    qty: filledQuantity, available: filledQuantity, direction: order.direction === '卖出' ? '空' : '多', currency: 'CNY', executionType: 'highTouch',
-    orderType: '手工单', algorithm: 'DMA', orderRemark: `来源 HT 订单：${order.orderNo}`, traderRemark: '已同步成交结果', opening: 0,
-    value, valueWan: value / 10000, marginOccupied: value * 0.1, marginRate: 10, floatingProfit: 0, dailyRealizedProfit: 0, totalProfit: 0,
-    positionDate: timestampNow().slice(0, 10), account, lotSize: 100,
+  const original = order.sourceOrderId ? demoOrders.value.find(item => item.id === order.sourceOrderId) : null
+  const existing = original || demoOrders.value.find(item => item.id === id)
+  const fullyCancelled = bindingCancelled && quantity <= 0
+  const htAccountId = order.account?.split(' ')[0].replace(/^TRS_/, 'TZS_')
+  const account = existing?.account || (accounts.some(item => item.id === htAccountId) ? htAccountId : accountId.value)
+  const positionAccount = order.bindingTargetAccount || account
+  const [htCode, suffix] = String(order.code || '').split('.')
+  const code = original?.code || htCode
+  const name = original?.name || order.underlying
+  const customerPrice = numericValue(fullyCancelled ? cancelledDeal?.price ?? order.price : deal.customerPrice)
+  const filledQuantity = fullyCancelled ? 0 : Number(quantity) || numericValue(order.quantity)
+  const value = customerPrice * filledQuantity
+  const originalQuantity = original?.quantity ?? (fullyCancelled
+    ? existing?.quantity ?? cancelledDeal?.quantity ?? numericValue(order.quantity)
+    : Math.max(existing?.quantity ?? 0, filledQuantity))
+  const market = original?.market || (suffix === 'SH' ? 'SH' : 'SZ')
+  if (fullyCancelled) {
+    syncedHtPositions.value = syncedHtPositions.value.filter(item => item.id !== id)
+  } else {
+    const position = {
+      id, code, name, market, price: customerPrice, cost: customerPrice, change: 0,
+      qty: filledQuantity, available: filledQuantity, direction: order.direction === '卖出' ? '空' : '多', currency: 'CNY', executionType: 'highTouch',
+      orderType: '手工单', algorithm: 'DMA', orderRemark: `来源 HT 订单：${order.orderNo}`, traderRemark: '已同步成交结果', opening: 0,
+      value, valueWan: value / 10000, marginOccupied: value * 0.1, marginRate: 10, floatingProfit: 0, dailyRealizedProfit: 0, totalProfit: 0,
+      positionDate: timestampNow().slice(0, 10), account: positionAccount, lotSize: 100,
+    }
+    syncedHtPositions.value = [position, ...syncedHtPositions.value.filter(item => item.id !== id)]
   }
-  syncedHtPositions.value = [position, ...syncedHtPositions.value.filter(item => item.id !== id)]
-  demoOrders.value = [enrichOrder({
-    id, orderNo: `HT-${order.orderNo}`, tradeNo: deal.dealNo, account, code, name: order.underlying, executionType: 'highTouch', algorithm: 'DMA', source: channelSources.customer,
-    type: 'limit', side: order.direction === '卖出' ? 'sell' : 'buy', openClose: order.attribute === '平仓' ? '平' : '开', price: customerPrice,
-    quantity: filledQuantity, inputAmount: order.orderValueMode === 'amount' ? numericValue(order.amountValue ?? order.amount) : null, estimate: value,
-    status: '全成', attribute: `限价·${order.orderValueMode === 'amount' ? '金额' : '数量'}`,
-    orderValueNumber: order.orderValueMode === 'amount' ? numericValue(order.amountValue ?? order.amount) : filledQuantity,
-    orderValue: order.orderValueMode === 'amount' ? `${money(numericValue(order.amountValue ?? order.amount))} CNY` : `${number(filledQuantity)} 股`,
-    filledQuantity, filledPrice: customerPrice, feedback: `HT 订单 ${order.orderNo} 成交已同步。`, orderTime: timestampNow(),
-    orderRemark: `来源 HT 订单：${order.orderNo}`, traderRemark: '已同步成交结果',
-  }), ...demoOrders.value.filter(item => item.id !== id)]
-  publishOrderActivityMessage(demoOrders.value[0])
+
+  const inputAmount = order.orderValueMode === 'amount' ? numericValue(order.amountValue ?? order.amount) : null
+  const orderProjection = enrichOrder({
+    ...existing,
+    id: existing?.id || id, sourceHtOrderId: order.id, orderNo: existing?.orderNo || order.orderNo,
+    tradeNo: fullyCancelled ? existing?.tradeNo || cancelledDeal?.dealNo : deal.dealNo,
+    customerDealRecords: (order.dealRecords || []).map(record => ({ ...record, customerCode: order.customerCode })),
+    hasDemoCustomerPosition: Boolean(order.hasDemoCustomerPosition && !original),
+    account, code, name, market,
+    executionType: existing?.executionType || 'highTouch', algorithm: existing?.algorithm || 'DMA', source: existing?.source ?? channelSources.customer,
+    type: existing?.type || 'limit', side: existing?.side || (order.direction === '卖出' ? 'sell' : 'buy'),
+    openClose: existing?.openClose || (order.attribute === '平仓' ? '平' : '开'), price: existing ? existing.price : customerPrice,
+    quantity: originalQuantity, inputAmount: existing ? existing.inputAmount : inputAmount, estimate: existing?.estimate ?? customerPrice * originalQuantity,
+    status: fullyCancelled ? '交易取消' : (filledQuantity < originalQuantity ? '部成' : '全成'),
+    attribute: existing?.attribute || `限价·${inputAmount == null ? '数量' : '金额'}`,
+    orderValueNumber: existing?.orderValueNumber ?? inputAmount ?? originalQuantity,
+    orderValue: existing?.orderValue || (inputAmount == null ? `${number(originalQuantity)} 股` : `${money(inputAmount)} CNY`),
+    filledQuantity, filledPrice: fullyCancelled ? null : customerPrice, reportQuantity: 0, frozenMargin: 0,
+    feedback: fullyCancelled ? `HT 订单 ${order.orderNo} 客户成交已取消。` : `HT 订单 ${order.orderNo} 成交已同步。`,
+    orderTime: existing?.orderTime || (fullyCancelled ? order.submittedAt : timestampNow()),
+    orderRemark: existing?.orderRemark || `来源 HT 订单：${order.orderNo}`,
+    traderRemark: fullyCancelled ? '客户成交已取消' : '已同步成交结果',
+  })
+  demoOrders.value = [orderProjection, ...demoOrders.value.filter(item => item.id !== orderProjection.id && item.id !== id)]
+  if (bindingCancelled || keepWorkspace) return
+  publishOrderActivityMessage(orderProjection)
   tab.value = 'trades'
   publishTransactionMessage({ name: order.underlying, code, status: '订单全部成交', quantity: filledQuantity, price: customerPrice, title: 'HT订单成交已同步' })
 }
@@ -996,7 +1032,7 @@ const recordTableContext = {
   updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder,
   cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction,
   openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel, traderPrimaryMenu,
-  activeTraderPrimary, activeTraderSecondary, traderSecondaryCollapsed, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol,
+  activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol,
   trsTicketInstruments, openTrsPoolExport, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity, query, positionType, positionAccount, positionAccountType, accountTypes, table,
   tableRefreshKey, sortState, positionColumnDefaults, visibleColumnKeys, columnOptions, filtered, sortedRows, applyFilters,
   clearFilters, confirmExport, refreshTable, toggleSort, loadPositionIntoTicket, openClosePosition, openChaseOrder, openOrderHistory,

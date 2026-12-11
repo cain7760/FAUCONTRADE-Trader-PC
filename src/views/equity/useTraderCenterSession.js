@@ -1,17 +1,26 @@
 import { computed, ref } from 'vue'
-import { Briefcase, Clock, Collection, Connection, Document, List, Tickets } from '@element-plus/icons-vue'
+import { Briefcase, Flag, List, Management, Share, Ticket, UserFilled, WarningFilled } from '@element-plus/icons-vue'
 import { marketInstruments } from './variantData'
 import { recordPlacedTrsOrder } from './trsOrderStore'
 
 const traderPrimaryMenu = [
-  { key: 'swap', label: 'TRS', title: '收益互换', icon: Connection, children: [{ label: '订单管理', icon: Document }, { label: '我的HT订单', icon: Collection }] },
-  { key: 'options', label: '期权', title: '期权交易', icon: List, children: [{ label: '期权交易', icon: Tickets }, { label: '持仓管理', icon: Briefcase }, { label: '生命周期', icon: Clock }] },
+  {
+    key: 'swap', label: 'TRS',
+    children: [
+      {
+        label: 'HT订单管理', icon: Management,
+        children: [{ label: '订单管理', icon: List }, { label: '我的HT订单', icon: UserFilled }],
+      },
+      { label: '异常待处理订单', icon: WarningFilled },
+      { label: '待绑定成交', icon: Share },
+    ],
+  },
+  { key: 'options', label: '期权', children: [{ label: '期权交易', icon: Ticket }, { label: '持仓管理', icon: Briefcase }, { label: '生命周期', icon: Flag }] },
 ]
 
 export function useTraderCenterSession({ selected, acceptOrder }) {
   const activeTraderPrimary = ref('swap')
   const activeTraderSecondary = ref('订单管理')
-  const traderSecondaryCollapsed = ref(false)
   const activeTraderGroup = computed(() => traderPrimaryMenu.find(item => item.key === activeTraderPrimary.value) || traderPrimaryMenu[0])
   const trsOrderTicketVisible = ref(false)
   const trsOrderRequest = ref(null)
@@ -25,7 +34,8 @@ export function useTraderCenterSession({ selected, acceptOrder }) {
     const group = traderPrimaryMenu.find(item => item.key === key)
     if (!group) return
     activeTraderPrimary.value = key
-    activeTraderSecondary.value = group.children[0].label
+    const firstItem = group.children[0]
+    activeTraderSecondary.value = firstItem.children?.[0]?.label ?? firstItem.label
   }
   function openTrsOrderTicket(request) {
     trsOrderRequest.value = request
@@ -39,7 +49,7 @@ export function useTraderCenterSession({ selected, acceptOrder }) {
   }
 
   return {
-    traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary, traderSecondaryCollapsed,
+    traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary,
     activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest,
     trsTicketSymbol, trsTicketInstruments, openTrsOrderTicket, acceptTrsOrder,
   }

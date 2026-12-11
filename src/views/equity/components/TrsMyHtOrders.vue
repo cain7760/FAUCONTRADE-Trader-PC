@@ -1,22 +1,33 @@
 <script setup>
+import { executionChannelFor, executionChannelLabels } from '../executionChannel.js'
 import { isValidPovDuration } from '../../../domain/orders/povSchedule.js'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, RefreshRight, Search } from '@element-plus/icons-vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ArrowDownBold, ArrowLeft, Delete, Plus, RefreshRight, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import BaseDialog from '../../../components/BaseDialog.vue'
+import { useDialogShortcuts } from '../../../composables/useDialogShortcuts.js'
 import TrsApprovalDialog from './TrsApprovalDialog.vue'
 import ColumnConfigPopover from '../../../components/trading/ColumnConfigPopover.vue'
 import OrderHistoryDialog from './OrderHistoryDialog.vue'
 import TradingTable from '../../../components/trading/TradingTable.vue'
 import TrsDoneOrdersTable from './TrsDoneOrdersTable.vue'
+import InstructionDetailTable from './InstructionDetailTable.vue'
 import TrsSystemOrdersTable from './TrsSystemOrdersTable.vue'
 import TrsSplitDraftTable from './TrsSplitDraftTable.vue'
 import TrsCustomerOrderInfo from './TrsCustomerOrderInfo.vue'
-import { positions } from '../fixtures'
+import { accounts, positions } from '../fixtures'
+import { tradingContextKey } from '../tradingContext'
+import { customerFrameworkFor } from '../tradingPresentation.js'
 import { normalizeOrderType, orderTypeError } from '../orderMarketRules.js'
-import { claimedHtOrders, placedTrsOrders } from '../trsOrderStore'
+import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, instructionBindingOrders, placedTrsOrders, releaseHtDeal, consumeReleasedHtDeals, issueBindingDealNo } from '../trsOrderStore'
 
-const emit = defineEmits(['back-to-pool', 'place-order', 'deal-recorded'])
+const props = defineProps({
+  exceptionsOnly: Boolean,
+  bindingOnly: Boolean,
+})
+const emit = defineEmits(['back-to-pool', 'place-order', 'deal-recorded', 'binding-pending-count'])
+const { orderStatusVisual } = inject(tradingContextKey)
+const originalTradePreferences = ref({})
 const activeView = ref('todo')
 const keyword = ref('')
 const keywordFocused = ref(false)
@@ -26,13 +37,15 @@ const appliedDoneFilters = ref({ ...doneFilters.value })
 const donePage = ref(1)
 const donePageSize = 10
 const selectedDoneOrders = ref([])
-const doneColumnDefaults = ['customerInfo', 'customerOrder', 'traderOrder', 'dealInfo']
-const doneColumnOptions = [
-  ['customerInfo', '客户信息'],
-  ['customerOrder', '客户下单信息'],
-  ['traderOrder', '交易员下单信息'],
-  ['dealInfo', '成交信息'],
+const doneColumnOptions = props.bindingOnly ? [
+  ['customer', '客户名'], ['customerCode', '客户编号'], ['status', '订单状态'],
+  ['account', '交易账户'], ['tradeType', '交易类型'], ['dealNo', '成交编号'],
+  ['filledPrice', '成交价格'], ['filledQuantity', '成交数量'], ['orderNo', '订单编号'],
+] : [
+  ['customerInfo', '客户信息'], ['customerOrder', '客户下单信息'],
+  ['traderOrder', '交易员下单信息'], ['dealInfo', '成交信息'],
 ]
+const doneColumnDefaults = doneColumnOptions.map(([key]) => key)
 const visibleDoneColumnKeys = ref([...doneColumnDefaults])
 const selectedOrderId = ref('trs-001')
 const splitVisible = ref(false)
@@ -90,7 +103,8 @@ function completedCustomerDeal(order) {
     const amount = recordedDeals.reduce((total, deal) => total + Number(deal.price || 0) * Number(deal.quantity || 0), 0)
     if (quantity > 0 && Number.isFinite(amount)) return { price: amount / quantity, quantity }
   }
-  const completedOrders = (order?.systemOrders || []).filter(line => line.orderStatus === '已成交')
+  if (order?.customerDealReleased) return null
+  const completedOrders = filledSystemOrders(order)
   if (!completedOrders.length) return null
   const quantity = completedOrders.reduce((total, line) => total + Number(line.quantity || 0), 0)
   const amount = completedOrders.reduce((total, line) => total + Number(line.price || 0) * Number(line.quantity || 0), 0)
@@ -194,7 +208,7 @@ function createInitialSystemOrders(order) {
   if (!hasPlacedTraderOrder) return []
   const isAmount = order.orderValueMode === 'amount'
   const sourceValue = isAmount ? order.amountValue ?? order.amount : order.quantityValue ?? order.quantity
-  const total = Number(String(sourceValue || 0).replace(/[^\d.-]/g, '')) || 0
+  const total = isAmount ? toNumeric(sourceValue) : dealQuantityValue(sourceValue)
   const price = Number(String(order.price || 0).replace(/[^\d.-]/g, '')) || 0
   const isNonstandard = order.standard === '非标'
   const isFilled = ['dealAllocationPending', 'feedbackCompleted'].includes(order.status)
@@ -215,11 +229,17 @@ function createInitialSystemOrders(order) {
   }]
 }
 function createInitialCustomerDealRecords(order) {
-  if (order.status !== 'feedbackCompleted') return []
-  return [{ id: `${order.id}-customer-deal-1`, dealNo: `CJ${String(order.orderNo).replace(/\D/g, '').slice(-8)}`, price: toNumeric(order.price), quantity: toNumeric(order.quantity) }]
+  const quantity = order.initialCustomerDealQuantity ?? (order.status === 'feedbackCompleted' ? dealQuantityValue(order.quantity) : 0)
+  if (quantity <= 0) return []
+  return [{
+    id: `${order.id}-customer-deal-1`,
+    dealNo: `CJ${String(order.orderNo).replace(/\D/g, '').slice(-8)}`,
+    price: toNumeric(order.price),
+    quantity,
+  }]
 }
 
-const orders = ref([
+if (!demoHtOrders.value) demoHtOrders.value = [
   { id: 'trs-001', underlying: '中证500指数收益互换', code: '000905.SH', customer: '华信资产管理', orderNo: 'HT202609220001', standard: '标准', status: 'orderPending', account: 'TRS_T0 - 自营一号', direction: '买入', attribute: '开仓', price: '6,850.00', quantity: '100 万', amount: '10,000,000.00 CNY', submittedAt: '2026-09-22 09:36:12', remark: '请在流动性允许范围内完成建仓。', customerCode: 'CUS-001024', assets: '128,560,000.00 CNY', available: '46,250,000.00 CNY' },
   { id: 'trs-014', underlying: '中国平安', code: '601318.SH', customer: '吴桐资产', orderNo: 'HT202609220013', standard: '标准', status: 'orderPending', account: 'TRS_T1 - 自营二号', direction: '买入', attribute: '开仓', price: '48.60', quantity: '493,827 股', quantityValue: 493827, amount: '24,000,000.00 CNY', amountValue: 24000000, orderValueMode: 'amount', submittedAt: '2026-09-22 10:52:16', remark: '客户按订单金额提交，拆单时按金额分配。', customerCode: 'CUS-003106', assets: '156,900,000.00 CNY', available: '51,680,000.00 CNY' },
   { id: 'trs-002', underlying: '沪深300指数收益互换', code: '000300.SH', customer: '景行私募基金', orderNo: 'HT202609220002', standard: '非标', status: 'orderProcessed', account: 'TRS_T0 - 自营一号', direction: '卖出', attribute: '平仓', price: '3,962.18', quantity: '80 万', amount: '8,000,000.00 CNY', submittedAt: '2026-09-22 09:41:06', remark: '与原合约同日结算。', customerCode: 'CUS-001138', assets: '92,800,000.00 CNY', available: '18,420,000.00 CNY' },
@@ -227,7 +247,7 @@ const orders = ref([
   { id: 'trs-004', underlying: '中证红利低波指数收益互换', code: 'H30269.CSI', customer: '安和基金', orderNo: 'HT202609220004', standard: '非标', status: 'cancelled', account: 'TRS_T1 - 自营二号', direction: '卖出', attribute: '平仓', price: '9,672.40', quantity: '30 万', amount: '3,000,000.00 CNY', submittedAt: '2026-09-22 09:56:40', processedAt: '2026-09-22 09:56:41', remark: '系统已自动完成客户撤单。', customerCode: 'CUS-001882', assets: '55,800,000.00 CNY', available: '12,410,000.00 CNY', request: '客户申请撤销当前委托，系统已自动完成。' },
   { id: 'trs-006', underlying: '中证银行指数收益互换', code: '399986.SZ', customer: '嘉禾资产', orderNo: 'HT202609220005', standard: '标准', status: 'orderPending', account: 'TRS_T0 - 自营一号', direction: '买入', attribute: '开仓', price: '6,104.72', quantity: '100 万', amount: '12,000,000.00 CNY', submittedAt: '2026-09-22 10:06:18', remark: '优先使用现券对冲风险敞口。', customerCode: 'CUS-002084', assets: '142,680,000.00 CNY', available: '38,990,000.00 CNY' },
   { id: 'trs-007', underlying: '国证2000指数收益互换', code: '399303.SZ', customer: '恒睿资本', orderNo: 'HT202609220006', standard: '非标', status: 'orderProcessed', account: 'TRS_T2 - 自营三号', direction: '卖出', attribute: '平仓', price: '7,326.15', quantity: '45 万', amount: '4,500,000.00 CNY', submittedAt: '2026-09-22 10:12:36', remark: '与客户确认净额结算日期。', customerCode: 'CUS-002249', assets: '63,440,000.00 CNY', available: '15,720,000.00 CNY' },
-  { id: 'trs-008', underlying: '中证消费50指数收益互换', code: '931139.CSI', customer: '博远基金', orderNo: 'HT202609220007', standard: '标准', status: 'dealAllocationPending', account: 'TRS_T1 - 自营二号', direction: '买入', attribute: '开仓', price: '4,851.63', quantity: '70 万', amount: '7,000,000.00 CNY', submittedAt: '2026-09-22 10:18:04', remark: '上手方已成交，等待成交分配。', customerCode: 'CUS-002376', assets: '108,920,000.00 CNY', available: '27,480,000.00 CNY' },
+  { id: 'trs-008', underlying: '中证消费50指数收益互换', code: '931139.CSI', customer: '博远基金', orderNo: 'HT202609220007', standard: '标准', status: 'dealAllocationPending', initialCustomerDealQuantity: 350000, account: 'TRS_T1 - 自营二号', direction: '买入', attribute: '开仓', price: '4,851.63', quantity: '70 万', amount: '7,000,000.00 CNY', submittedAt: '2026-09-22 10:18:04', remark: '上手方已成交，等待成交分配。', customerCode: 'CUS-002376', assets: '108,920,000.00 CNY', available: '27,480,000.00 CNY' },
   { id: 'trs-009', underlying: '中债国开债收益率曲线', code: 'CGBY.CNI', customer: '合瑞投资', orderNo: 'HT202609220008', standard: '非标', status: 'amendCompleted', traderOrderPlaced: true, amendedQuantityValue: 90, account: 'TRS_T2 - 自营三号', direction: '卖出', attribute: '平仓', price: '2.38', quantity: '100 万', amount: '20,000,000.00 CNY', submittedAt: '2026-09-22 10:25:43', processedAt: '2026-09-22 10:25:44', remark: '交易员已下单，系统已自动完成客户改单。', customerCode: 'CUS-002451', assets: '225,600,000.00 CNY', available: '86,210,000.00 CNY', request: '客户申请将订单数量调整为 90 万，系统已自动完成。' },
   { id: 'trs-016', underlying: '国证2000指数收益互换', code: '399303.SZ', customer: '启明资产', orderNo: 'HT202609220015', standard: '标准', status: 'amendFailed', riskTag: 'rejected', amendedQuantityValue: 90, account: 'TRS_T1 - 自营二号', direction: '买入', attribute: '开仓', price: '6,326.15', quantity: '60 万', amount: '6,000,000.00 CNY', submittedAt: '2026-09-22 10:50:42', processedAt: '2026-09-22 10:50:43', remark: '客户申请扩大订单数量，风控校验未通过，改单失败。', customerCode: 'CUS-003461', assets: '102,360,000.00 CNY', available: '29,640,000.00 CNY', request: '风控校验未通过，客户申请将订单数量增加至 90 万，改单自动失败并转入已办。' },
   { id: 'trs-015', underlying: '中证全指证券公司指数', code: '399975.SZ', customer: '远成资产', orderNo: 'HT202609220014', standard: '标准', status: 'approvalPending', approvalResumeStatus: 'orderPending', account: 'TRS_T0 - 自营一号', direction: '买入', attribute: '开仓', price: '1,126.48', quantity: '40 万', amount: '4,000,000.00 CNY', submittedAt: '2026-09-22 10:44:36', remark: '交易员提交大额委托审批。', customerCode: 'CUS-003284', assets: '96,500,000.00 CNY', available: '31,200,000.00 CNY', approval: { chain: '交易员 → 风控负责人 → 交易主管', remark: '单笔委托金额超过审批阈值，等待风控复核。', attachments: ['风险评估说明.pdf'], submittedAt: '2026-09-22 10:45:10' } },
@@ -248,6 +268,7 @@ const orders = ref([
   const customerAmount = dealRecords.reduce((total, record) => total + record.price * record.quantity, 0)
   return {
     ...normalizedOrder,
+    hasDemoCustomerPosition: dealRecords.length > 0,
     traderOrder: {
       standard: normalizedOrder.standard,
       underlying: normalizedOrder.underlying,
@@ -263,37 +284,128 @@ const orders = ref([
     deal: dealRecords.length ? withCalculatedPrincipals({ ...deal, dealNo: dealRecords[0].dealNo, customerPrice: Number((customerAmount / customerQuantity).toFixed(4)), customerQuantity: `${customerQuantity.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 股`, pendingAllocatedPrincipal: '0.00 CNY' }) : deal,
     history: normalizedOrder.history || [{ label: '客户下单', at: normalizedOrder.submittedAt, detail: '客户订单已提交。' }],
   }
-}))
+})
+
+if (props.exceptionsOnly && !demoHtExceptionOrders.value.length) {
+  demoHtExceptionOrders.value = ['trs-008', 'trs-001'].map((sourceId, index) => {
+    const source = demoHtOrders.value.find(order => order.id === sourceId)
+    const originStatus = index === 0 ? 'dealAllocationPending' : 'orderPending'
+    const order = {
+      ...source,
+      id: `trs-exception-demo-${index + 1}`,
+      orderNo: `HT2026092200${17 + index}`,
+      status: originStatus,
+      history: [...source.history.slice(0, 1)],
+      dealRecords: [],
+    }
+    order.systemOrders = index === 0 ? createExceptionDemoFills(order) : createInitialSystemOrders(order)
+    order.deal = createDealInfo(order)
+    order.remark = index === 0 ? '上手方已成交，等待成交分配。' : '收盘前未完成下单。'
+    moveToCloseException(order)
+    return order
+  })
+}
+
+function createExceptionDemoFills(order) {
+  const fills = [
+    { counterparty: '中金公司', quantity: 300_000, discount: 0.05 },
+    { counterparty: '中信证券', quantity: 250_000, discount: 0.03 },
+    { counterparty: '国泰君安', quantity: 150_000, discount: 0 },
+  ]
+  const totalQuantity = fills.reduce((total, fill) => total + fill.quantity, 0)
+  order.quantity = `${totalQuantity / 10_000} 万`
+  order.quantityValue = totalQuantity
+  order.amount = formatPrincipal(order.price, totalQuantity)
+  const [systemOrder] = createInitialSystemOrders(order)
+  return fills.map(({ counterparty, quantity, discount }, index) => {
+    const price = Number((systemOrder.price - discount).toFixed(2))
+    return {
+      ...systemOrder,
+      id: `${order.id}-system-${index + 1}`,
+      counterparty,
+      price,
+      quantity,
+      deal: {
+        nominalPrincipal: formatPrincipal(price, quantity),
+        counterpartyQuantity: formatCompletedDealQuantity(quantity),
+      },
+    }
+  })
+}
 
 const statusLabel = { orderPending: '下单待处理', orderProcessed: '上手方待反馈', cancelAllocationPending: '撤单待分配', dealAllocationPending: '成交待分配', exceptionPending: '异常待处理' }
 const doneStatusLabel = { approvalPending: '审批中', amendCompleted: '改单完成', amendFailed: '改单失败', feedbackCompleted: '已成交', exceptionClosed: '异常已办', cancelled: '已撤单', rejected: '已拒绝', partialCancelled: '部成撤单' }
 const todoStatusValues = Object.keys(statusLabel)
 const doneStatusValues = Object.keys(doneStatusLabel)
 const isDoneAlternative = computed(() => activeView.value === 'doneAlternative')
-const worklistStatusLabel = computed(() => isDoneAlternative.value ? doneStatusLabel : statusLabel)
+const visibleDoneStatuses = computed(() => {
+  if (props.bindingOnly) return { feedbackCompleted: doneStatusLabel.feedbackCompleted }
+  return props.exceptionsOnly ? { exceptionClosed: doneStatusLabel.exceptionClosed } : doneStatusLabel
+})
+const worklistStatusLabel = computed(() => {
+  if (isDoneAlternative.value) return visibleDoneStatuses.value
+  return props.exceptionsOnly ? { exceptionPending: statusLabel.exceptionPending } : statusLabel
+})
 const worklistStatusValues = computed(() => Object.keys(worklistStatusLabel.value))
 const allStatusesSelected = computed(() => statusFilter.value.length === worklistStatusValues.value.length)
 const statusSelectionIndeterminate = computed(() => statusFilter.value.length > 0 && !allStatusesSelected.value)
 function toggleAllStatuses() {
   statusFilter.value = allStatusesSelected.value ? [] : [...worklistStatusValues.value]
 }
-const allOrders = computed(() => [...orders.value, ...claimedHtOrders.value])
-const todoOrders = computed(() => allOrders.value.filter(order => todoStatusValues.includes(order.status)))
-const doneOrders = computed(() => allOrders.value.filter(order => doneStatusValues.includes(order.status)))
-function hasCompletedCounterpartyOrder(order) { return (order?.systemOrders || []).some(line => line.orderStatus === '已成交') }
+const allOrders = computed(() => [
+  ...demoHtOrders.value,
+  ...claimedHtOrders.value,
+  ...(props.bindingOnly ? instructionBindingOrders.value : []),
+  ...(props.exceptionsOnly ? demoHtExceptionOrders.value : []),
+])
+function bindingAccountId(account) { return String(account || '').split(' ')[0].replace(/^TRS_/, 'TZS_') }
+function bindingFillQuantity(line) { return Number(line.filledQuantity ?? line.quantity) || 0 }
+function bindingTotal(order) {
+  return filledSystemOrders(order).reduce((total, line) => total + bindingFillQuantity(line), 0)
+}
+function bindingAllocated(order) {
+  return (order?.dealRecords || []).reduce((total, deal) => total + (Number(deal.quantity) || 0), 0)
+}
+function bindingComplete(order) {
+  const total = bindingTotal(order)
+  return total > 0 && total - bindingAllocated(order) <= 1e-8
+}
+const bindingOrders = computed(() => allOrders.value.filter(order =>
+  ['dealAllocationPending', 'feedbackCompleted'].includes(order.status)
+  && (order.isInstructionBinding || bindingTotal(order) > 0)))
+const todoOrders = computed(() => props.bindingOnly
+  ? bindingOrders.value.filter(order => !bindingComplete(order))
+  : allOrders.value.filter(order => props.exceptionsOnly ? order.status === 'exceptionPending' : todoStatusValues.includes(order.status)))
+if (props.bindingOnly) {
+  watch(() => todoOrders.value.length, count => emit('binding-pending-count', count), { immediate: true })
+}
+const doneOrders = computed(() => props.bindingOnly
+  ? bindingOrders.value.filter(bindingComplete)
+  : allOrders.value.filter(order => props.exceptionsOnly ? order.status === 'exceptionClosed' : doneStatusValues.includes(order.status)))
+function worklistStatus(order) {
+  return props.bindingOnly ? (bindingComplete(order) ? 'feedbackCompleted' : 'dealAllocationPending') : order.status
+}
+function filledSystemOrders(order) {
+  return (order?.systemOrders || []).filter(line => line.orderStatus === '已成交')
+}
+function hasCompletedCounterpartyOrder(order) { return filledSystemOrders(order).length > 0 }
 function promoteCloseExceptions() {
   const now = new Date()
   const tradingDate = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
   const tradingHour = Number(now.toLocaleTimeString('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' }))
   if (tradingHour < 16) return
   allOrders.value.forEach(order => {
+    if (order.isInstructionBinding) return
     if (!['orderPending', 'dealAllocationPending'].includes(order.status) || !String(order.submittedAt || '').startsWith(tradingDate)) return
-    order.exceptionOriginStatus = order.status
-    order.status = 'exceptionPending'
-    order.exceptionHasCounterpartyFill = hasCompletedCounterpartyOrder(order)
-    order.remark = `${order.remark} 收盘后仍未完成处理，已转为异常待处理。`
-    appendHistory(order, '收盘异常', order.exceptionHasCounterpartyFill ? '收盘前成交尚未分配，等待交易员处理。' : '收盘前未完成下单，等待交易员确认未成交。')
+    moveToCloseException(order)
   })
+}
+function moveToCloseException(order) {
+  order.exceptionOriginStatus = order.status
+  order.status = 'exceptionPending'
+  order.exceptionHasCounterpartyFill = hasCompletedCounterpartyOrder(order)
+  order.remark = `${order.remark} 收盘后仍未完成处理，已转为异常待处理。`
+  appendHistory(order, '收盘异常', order.exceptionHasCounterpartyFill ? '收盘前成交尚未分配，等待交易员处理。' : '收盘前未完成下单，等待交易员确认未成交。')
 }
 let closeExceptionTimer
 onMounted(() => {
@@ -307,9 +419,29 @@ const filteredDoneOrders = computed(() => doneOrders.value.filter(order => {
     && matches(order.customerCode, appliedDoneFilters.value.customerCode)
     && matches(order.orderNo, appliedDoneFilters.value.orderNo)
     && matches(order.underlying, appliedDoneFilters.value.underlying)
-    && (!appliedDoneFilters.value.status || order.status === appliedDoneFilters.value.status)
+    && (!appliedDoneFilters.value.status || worklistStatus(order) === appliedDoneFilters.value.status)
 }))
-const pagedDoneOrders = computed(() => filteredDoneOrders.value.slice((donePage.value - 1) * donePageSize, donePage.value * donePageSize))
+const doneSort = ref({ key: null, direction: null })
+function toggleDoneSort(key) {
+  const previous = doneSort.value
+  const direction = previous.key !== key || !previous.direction ? 'ascending'
+    : previous.direction === 'ascending' ? 'descending' : null
+  doneSort.value = { key, direction }
+  donePage.value = 1
+}
+const sortedDoneOrders = computed(() => {
+  const { key, direction } = doneSort.value
+  if (!props.bindingOnly || !direction) return filteredDoneOrders.value
+  const field = key === 'filledPrice' ? 'price' : 'quantity'
+  const multiplier = direction === 'ascending' ? 1 : -1
+  return [...filteredDoneOrders.value].sort((a, b) => {
+    const left = completedCustomerDeal(a)?.[field]
+    const right = completedCustomerDeal(b)?.[field]
+    if (left == null || right == null) return Number(left == null) - Number(right == null)
+    return (left - right) * multiplier
+  })
+})
+const pagedDoneOrders = computed(() => sortedDoneOrders.value.slice((donePage.value - 1) * donePageSize, donePage.value * donePageSize))
 watch(filteredDoneOrders, orders => {
   if ((donePage.value - 1) * donePageSize >= orders.length && donePage.value > 1) donePage.value = 1
 })
@@ -317,13 +449,12 @@ const filteredOrders = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   return (activeView.value === 'todo' ? todoOrders.value : doneOrders.value).filter(order => {
     const matchesKeyword = !query || [order.underlying, order.code, order.customer, order.orderNo].some(value => String(value || '').toLowerCase().includes(query))
-    return matchesKeyword && (!statusFilter.value.length || statusFilter.value.includes(order.status))
+    return matchesKeyword && (!statusFilter.value.length || statusFilter.value.includes(worklistStatus(order)))
   })
 })
 const activeOrder = computed(() => filteredOrders.value.find(order => order.id === selectedOrderId.value)
   || filteredOrders.value[0]
-  || allOrders.value.find(order => order.id === selectedOrderId.value)
-  || allOrders.value[0])
+  || (props.exceptionsOnly || props.bindingOnly ? null : allOrders.value.find(order => order.id === selectedOrderId.value) || allOrders.value[0]))
 const emptyOrderListText = computed(() => activeView.value === 'todo' ? '未找到匹配的待办订单' : '未找到匹配的已办订单')
 function appendPlacedSystemOrder(payload) {
   if (!payload?.sourceOrderId || !payload.order) return
@@ -333,7 +464,7 @@ function appendPlacedSystemOrder(payload) {
   order.systemOrders = [{
     id: placedOrder.id,
     counterparty: placedOrder.counterparty || null,
-    executionChannel: placedOrder.executionChannel || 'offline',
+    executionChannel: executionChannelFor(placedOrder),
     account: placedOrder.account,
     orderType: placedOrder.type,
     price: placedOrder.price,
@@ -351,13 +482,65 @@ function appendPlacedSystemOrder(payload) {
   appendHistory(order, '交易员下单', '已通过快速下单新增上手方订单，等待上手方反馈。')
 }
 watch(placedTrsOrders, orders => orders.forEach(appendPlacedSystemOrder), { deep: true, immediate: true, flush: 'sync' })
+const bindingTargets = reactive({})
+const customersByBindingAccount = computed(() => {
+  const grouped = new Map()
+  for (const order of [...demoHtOrders.value, ...claimedHtOrders.value, ...instructionBindingOrders.value]) {
+    const customer = order.bindingSourceCustomer || order
+    const account = bindingAccountId(customer.account)
+    if (!account || !customer.customerCode || !customer.customer || customer.customer === '--') continue
+    if (!grouped.has(account)) grouped.set(account, new Map())
+    const customers = grouped.get(account)
+    if (!customers.has(customer.customerCode)) customers.set(customer.customerCode, customer)
+  }
+  return grouped
+})
+const bindingAccountOptions = computed(() => {
+  const sourceAccount = bindingAccountId(activeOrder.value?.account)
+  return accounts.filter(account => account.id === sourceAccount || customersByBindingAccount.value.has(account.id))
+})
+function bindingCustomerFor(order) {
+  const target = bindingTargets[order?.id]
+  if (!target) return order
+  const account = accounts.find(item => item.id === target.accountId)
+  const customer = customersByBindingAccount.value.get(target.accountId)?.get(target.customerCode)
+  return {
+    customer: customer?.customer, customerCode: customer?.customerCode, customerFramework: customer?.customerFramework,
+    account: account ? `${account.id} - ${account.name}` : target.accountId, assets: customer?.assets, available: customer?.available,
+  }
+}
+const customerSummary = computed(() => props.bindingOnly ? bindingCustomerFor(activeOrder.value) : activeOrder.value)
+const selectedBindingAccount = computed(() => {
+  const order = activeOrder.value
+  const hasCustomer = order?.customerCode && order.customer && order.customer !== '--'
+  return bindingTargets[order?.id]?.accountId || (hasCustomer ? bindingAccountId(order.account) : '')
+})
+function chooseBindingAccount(accountId) {
+  const order = activeOrder.value
+  const customers = customersByBindingAccount.value.get(accountId)
+  const customerCode = customers?.has(order.customerCode) ? order.customerCode : customers?.keys().next().value || ''
+  if (accountId === bindingAccountId(order.account) && customerCode === order.customerCode) delete bindingTargets[order.id]
+  else bindingTargets[order.id] = { accountId, customerCode }
+  customerDealError.value = ''
+}
+
 const isApprovalPending = computed(() => activeOrder.value?.status === 'approvalPending')
 const isCancelAllocationPending = computed(() => activeOrder.value?.status === 'cancelAllocationPending')
 const isDealAllocationPending = computed(() => activeOrder.value?.status === 'dealAllocationPending')
 const isExceptionPending = computed(() => activeOrder.value?.status === 'exceptionPending')
 const isOrderPlaced = computed(() => activeOrder.value?.status === 'orderProcessed')
-const canUpdateCustomerDeal = computed(() => hasCompletedCounterpartyOrder(activeOrder.value))
-const displayedDeal = computed(() => completedCustomerDeal(activeOrder.value))
+const filledAllocationRows = computed(() => filledSystemOrders(activeOrder.value))
+const canUpdateCustomerDeal = computed(() => filledAllocationRows.value.length > 0 && (!props.bindingOnly || activeView.value === 'todo'))
+const originalBindingQuantity = computed(() => bindingTotal(activeOrder.value))
+const allocatedBindingQuantity = computed(() => bindingAllocated(activeOrder.value))
+const bindingProgress = computed(() => originalBindingQuantity.value
+  ? Math.min(100, Number((100 * allocatedBindingQuantity.value / originalBindingQuantity.value).toFixed(1)))
+  : 0)
+const showAllocationProgress = computed(() => props.exceptionsOnly && isExceptionPending.value && filledAllocationRows.value.length > 1)
+const allocatedRowCount = computed(() => filledAllocationRows.value.filter(row => hasAllocatedDeal(activeOrder.value, row)).length)
+const displayedDeal = computed(() => props.bindingOnly && !activeOrder.value?.dealRecords?.length
+  ? null
+  : completedCustomerDeal(activeOrder.value))
 const displayedDealNo = computed(() => activeOrder.value?.dealRecords?.map(record => String(record.dealNo || '').trim()).filter(Boolean).join('、') || activeOrder.value?.deal?.dealNo || '--')
 const displayedDealPrice = computed(() => displayedDeal.value ? displayedDeal.value.price.toFixed(2) : '--')
 const displayedDealQuantity = computed(() => displayedDeal.value ? formatCompletedDealQuantity(displayedDeal.value.quantity) : '--')
@@ -403,10 +586,52 @@ function searchOrders() {
 function currencyValue(value) { return String(value ?? '').replace(/\s*CNY$/, '') }
 const isAmountOrder = computed(() => activeOrder.value?.orderValueMode === 'amount')
 const isNonstandardOrder = computed(() => activeOrder.value?.standard === '非标')
-const selectableSplitCounterparties = computed(() => isNonstandardOrder.value ? splitCounterparties.slice(0, 1) : splitCounterparties)
-const customerFrameworkLabel = computed(() => activeOrder.value?.customerFramework || '价格偏好')
+const selectableSplitCounterparties = splitCounterparties.filter(item => item.value !== 'offline')
 const splitValueLabel = computed(() => isAmountOrder.value ? '金额' : '数量')
 const splitInputLabel = computed(() => isAmountOrder.value ? '订单金额' : '订单数量')
+const originalTradeColumns = computed(() => [
+  ['counterparty', '上手方', 100],
+  ['strategy', '算法', 68],
+  ['channel', '执行通道', 112],
+  ['account', '下单账户', 156],
+  ['attribute', '订单属性', 80],
+  ['price', '订单价格', 90],
+  ['quantity', splitInputLabel.value, 104],
+  ['filledAmount', '成交金额', 144],
+  ['filledQuantity', '成交数量', 100],
+  ['side', '方向', 60],
+  ['status', '订单状态', 88],
+])
+const originalTradeRows = computed(() => filledAllocationRows.value.map(line => {
+  const channel = executionChannelFor(line)
+  const nominalPrincipal = line.deal?.nominalPrincipal
+  const amountOrder = line.orderValueMode === 'amount'
+  return {
+    counterparty: line.counterparty || (channel === 'offline' ? '线下单' : '--'),
+    strategy: line.strategy,
+    channel: executionChannelLabels[channel],
+    account: line.account,
+    attribute: line.orderType === 'market' ? '市价单' : '限价单',
+    price: line.orderType === 'market' ? null : Number(line.price || 0),
+    quantity: Number((amountOrder ? line.inputAmount : line.quantity) || 0),
+    amountOrder,
+    filledAmount: nominalPrincipal ? Number(currencyValue(nominalPrincipal).replaceAll(',', '')) : null,
+    nominalPrincipal,
+    filledQuantity: bindingFillQuantity(line),
+    side: line.side === 'sell' ? 'sell' : 'buy',
+    status: line.orderStatus,
+  }
+}))
+function showOriginalTradeField(row, key) {
+  if (key === 'side') return row.side === 'sell' ? '卖出' : '买入'
+  if (key === 'price') return row.price == null ? '--' : row.price.toFixed(2)
+  if (key === 'filledAmount') return row.nominalPrincipal || '--'
+  if (key === 'filledQuantity') return formatSplitValue(row.filledQuantity, false)
+  return row[key] || '--'
+}
+function formatOriginalTradeQuantity(row) {
+  return formatSplitValue(row.quantity, row.amountOrder)
+}
 function toNumeric(value) { return Number(String(value ?? '').replace(/[^\d.-]/g, '')) || 0 }
 function originalOrderValue(order = activeOrder.value) {
   return order?.orderValueMode === 'amount' ? Number(order?.amountValue ?? toNumeric(order?.amount)) : Number(order?.quantityValue ?? toNumeric(order?.quantity))
@@ -431,12 +656,36 @@ function resetDoneFilters() {
 const doneHistoryVisible = ref(false)
 const customerDealEditing = ref(false)
 const customerDealEditingOrder = ref(null)
+const customerDealSystemOrderId = ref(null)
+const allocatedCounterpartyName = computed(() => filledAllocationRows.value.find(row => row.id === customerDealSystemOrderId.value)?.counterparty || '线下单')
 const doneCustomerDealEditVisible = ref(false)
 const customerDealSaveConfirmVisible = ref(false)
 const exceptionTransferPromptVisible = ref(false)
 const doneHistoryOrder = ref(null)
 const customerDealRecords = ref([])
 const customerDealError = ref('')
+const reviewingPendingBinding = computed(() => props.bindingOnly && activeView.value === 'todo')
+useDialogShortcuts(computed(() => reviewingPendingBinding.value && customerDealSaveConfirmVisible.value), {
+  confirm: saveCustomerDealUpdate,
+  cancel: () => { customerDealSaveConfirmVisible.value = false },
+})
+const pendingReviewQuantity = computed(() => customerDealRecords.value.reduce((sum, row) => sum + Number(row.quantity), 0))
+const pendingReviewRemainder = computed(() => Math.max(0, bindingTotal(customerDealEditingOrder.value) - pendingReviewQuantity.value))
+
+const dealCancelOrder = ref(null)
+const dealToCancelId = ref(null)
+const cancellableDealRecords = computed(() => dealCancelOrder.value?.dealRecords ?? [])
+function canCancelCustomerDeal(order) {
+  if (props.exceptionsOnly || !order?.dealRecords?.length) return false
+  return props.bindingOnly ? order.status === 'dealAllocationPending' || bindingComplete(order)
+    : ['dealAllocationPending', 'feedbackCompleted'].includes(order.status)
+}
+watch(activeOrder, order => {
+  if ((props.exceptionsOnly || props.bindingOnly) && customerDealEditingOrder.value && customerDealEditingOrder.value !== order) {
+    customerDealSaveConfirmVisible.value = false
+    closeCustomerDealEditor()
+  }
+})
 const historyDialogRecord = computed(() => {
   const order = doneHistoryOrder.value
   if (!order) return null
@@ -472,7 +721,7 @@ function appendHistory(order, label, detail, at = '2026-09-22 10:30:00') {
 const selectedCompletedDoneOrders = computed(() => selectedDoneOrders.value.filter(order => order.status === 'feedbackCompleted'))
 function updateDoneSelection(selection) { selectedDoneOrders.value = selection }
 function sendDoneEmail(order) {
-  if (order.status !== 'feedbackCompleted') return
+  if (worklistStatus(order) !== 'feedbackCompleted') return
   ElMessage.success(`已发送成交结果邮件至 ${order.customer}`)
 }
 function sendSelectedDoneEmails() {
@@ -481,94 +730,243 @@ function sendSelectedDoneEmails() {
   ElMessage.success(`已向 ${recipients.length} 位客户发送成交结果邮件`)
 }
 function createCustomerDealRecord(values = {}) {
-  return { id: values.id || `customer-deal-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, dealNo: values.dealNo || '', price: values.price ?? '', quantity: values.quantity ?? '' }
+  return { id: values.id || `customer-deal-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, dealNo: values.dealNo || '', price: values.price ?? '', quantity: values.quantity ?? '', systemOrderId: values.systemOrderId }
 }
 function closeCustomerDealEditor() {
   customerDealEditing.value = false
   doneCustomerDealEditVisible.value = false
   customerDealEditingOrder.value = null
+  customerDealSystemOrderId.value = null
   customerDealError.value = ''
 }
-function openCustomerDealUpdate(appendRecord = false, targetOrder = activeOrder.value) {
+function openCustomerDealUpdate(appendRecord = false, targetOrder = activeOrder.value, systemOrder = null) {
   const order = targetOrder
   if (!order) return
   if (!hasCompletedCounterpartyOrder(order)) {
     ElMessage.warning('请先下单且有成交数据才可更新成交信息。')
     return
   }
+  const savedRecords = order.dealRecords || []
+  const filledOrderCount = filledSystemOrders(order).length
+  if (systemOrder && filledOrderCount > 1 && savedRecords.some(record => !record.systemOrderId)) {
+    ElMessage.warning('该订单已有整单成交记录，请通过「更新客户成交信息」核对。')
+    return
+  }
+
   customerDealEditingOrder.value = order
+  customerDealSystemOrderId.value = systemOrder?.id ?? null
   customerDealError.value = ''
-  const existingRecords = order.dealRecords?.map(createCustomerDealRecord) || []
-  if (existingRecords.length) customerDealRecords.value = existingRecords
-  else if (appendRecord) customerDealRecords.value = [createCustomerDealRecord()]
+  const existingRecords = savedRecords.filter(record =>
+    !systemOrder || record.systemOrderId === systemOrder.id || (!record.systemOrderId && filledOrderCount === 1))
+  if (existingRecords.length) customerDealRecords.value = existingRecords.map(createCustomerDealRecord)
+  else if (systemOrder) {
+    const suggestedDeal = completedCustomerDeal({ systemOrders: [systemOrder] })
+    customerDealRecords.value = [createCustomerDealRecord({
+      price: suggestedDeal?.price.toFixed(2),
+      quantity: dealQuantityValue(systemOrder.deal?.counterpartyQuantity) || systemOrder.quantity,
+    })]
+  } else if (appendRecord) customerDealRecords.value = [createCustomerDealRecord()]
   else {
     const deal = order.deal || createDealInfo(order)
     const calculatedDeal = completedCustomerDeal(order)
     customerDealRecords.value = [createCustomerDealRecord({
-      dealNo: deal.dealNo,
+      dealNo: props.bindingOnly ? '' : deal.dealNo,
       price: deal.customerPrice && deal.customerPrice !== '--' ? deal.customerPrice : calculatedDeal?.price.toFixed(2),
       quantity: dealQuantityValue(deal.customerQuantity) || calculatedDeal?.quantity || '',
     })]
   }
   customerDealEditing.value = true
 }
+function openSystemOrderAllocation(row) {
+  if (!props.exceptionsOnly || !isExceptionPending.value || row.orderStatus !== '已成交') return
+  openCustomerDealUpdate(false, activeOrder.value, row)
+}
+function openSummaryDealUpdate(appendRecord = false) {
+  if (props.bindingOnly && !canUpdateCustomerDeal.value) return
+  const order = activeOrder.value
+  const hasOrderLevelRecords = order?.dealRecords?.some(record => !record.systemOrderId)
+  if (showAllocationProgress.value && !hasOrderLevelRecords) {
+    openSystemOrderAllocation(findUnallocatedSystemOrder(order) || filledAllocationRows.value[0])
+    return
+  }
+  openCustomerDealUpdate(appendRecord)
+}
 function openDoneCustomerDealUpdate(order) {
   openCustomerDealUpdate(false, order)
   if (customerDealEditingOrder.value === order) doneCustomerDealEditVisible.value = true
 }
 function addCustomerDealRecord() {
-  if (!customerDealEditing.value) { openCustomerDealUpdate(true); return }
+  if (!customerDealEditing.value) {
+    const appendToExisting = props.bindingOnly && activeOrder.value?.dealRecords?.length
+    openSummaryDealUpdate(true)
+    if (!appendToExisting || !customerDealEditing.value) return
+  }
   customerDealRecords.value.push(createCustomerDealRecord())
 }
 function removeCustomerDealRecord(id) {
   if (customerDealRecords.value.length <= 1) return
   customerDealRecords.value = customerDealRecords.value.filter(record => record.id !== id)
 }
+function bindingQuantityError(order, quantity) {
+  return props.bindingOnly && quantity - bindingTotal(order) > 1e-8
+    ? '客户成交数量合计不能超过原始成交数量。'
+    : ''
+}
 function requestCustomerDealSave() {
-  const invalidRecord = customerDealRecords.value.some(record => !String(record.dealNo).trim() || Number(record.price) <= 0 || Number(record.quantity) <= 0)
-  if (invalidRecord) {
-    customerDealError.value = '请完整填写每条成交记录的成交编号、成交价格和成交数量。'
+  const customer = bindingCustomerFor(customerDealEditingOrder.value)
+  if (props.bindingOnly && (!customer?.customerCode || !customer.customer || customer.customer === '--')) {
+    customerDealError.value = '请选择已关联客户的下单账户。'
     return
   }
-  customerDealError.value = ''
+  const invalidRecord = customerDealRecords.value.some(record => {
+    const price = Number(record.price)
+    const quantity = Number(record.quantity)
+    return (!props.bindingOnly && !String(record.dealNo).trim()) || !Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0
+  })
+  if (invalidRecord) {
+    customerDealError.value = props.bindingOnly
+      ? '请完整填写每条成交记录的成交价格和成交数量。'
+      : '请完整填写每条成交记录的成交编号、成交价格和成交数量。'
+    return
+  }
+  customerDealError.value = bindingQuantityError(customerDealEditingOrder.value,
+    customerDealRecords.value.reduce((total, record) => total + Number(record.quantity), 0))
+  if (customerDealError.value) return
   customerDealSaveConfirmVisible.value = true
 }
-function saveCustomerDealUpdate() {
-  const order = customerDealEditingOrder.value || activeOrder.value
-  if (!order) return
-  const records = customerDealRecords.value.map(record => ({ ...record, dealNo: String(record.dealNo).trim(), price: Number(record.price), quantity: Number(record.quantity) }))
+function applyCustomerDealRecords(order, records) {
   const quantity = records.reduce((total, record) => total + record.quantity, 0)
   const amount = records.reduce((total, record) => total + record.price * record.quantity, 0)
-  const customerPrice = Number((amount / quantity).toFixed(4))
   order.dealRecords = records
   order.deal = withCalculatedPrincipals({
     ...(order.deal || createDealInfo(order)),
-    dealNo: records[0].dealNo,
-    customerPrice,
-    customerQuantity: `${quantity.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 股`,
+    dealNo: records[0]?.dealNo || '',
+    customerPrice: quantity ? Number((amount / quantity).toFixed(4)) : '',
+    customerQuantity: quantity ? formatCompletedDealQuantity(quantity) : '',
     pendingAllocatedPrincipal: '0.00 CNY',
   })
-  if (order.status === 'dealAllocationPending') {
+  return quantity
+}
+
+function openCustomerDealCancel(order, recordId) {
+  if (!canCancelCustomerDeal(order)) return
+  dealCancelOrder.value = order
+  dealToCancelId.value = recordId ?? (order.dealRecords.length === 1 ? order.dealRecords[0].id : null)
+}
+function closeCustomerDealCancel() {
+  dealCancelOrder.value = null
+  dealToCancelId.value = null
+}
+function confirmCustomerDealCancel() {
+  const order = dealCancelOrder.value
+  if (!canCancelCustomerDeal(order)) return
+  const record = order.dealRecords.find(item => item.id === dealToCancelId.value)
+  if (!record) return
+
+  if (customerDealEditingOrder.value === order) closeCustomerDealEditor()
+  const remaining = order.dealRecords.filter(item => item.id !== record.id)
+  const quantity = applyCustomerDealRecords(order, remaining)
+  releaseHtDeal(order, record)
+  order.customerDealReleased = true
+  if (!remaining.length || (props.bindingOnly && !bindingComplete(order))) {
+    order.status = 'dealAllocationPending'
+    delete order.processedAt
+    switchWorklistView('todo')
+    selectOrder(order.id)
+  }
+  const releasedQuantity = formatCompletedDealQuantity(record.quantity)
+  appendHistory(order, '取消交易', `成交 ${record.dealNo} 已解除客户绑定，释放 ${releasedQuantity}。`, new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }))
+  emit('deal-recorded', { order, deal: order.deal, quantity, bindingCancelled: true, cancelledDeal: record })
+  closeCustomerDealCancel()
+  ElMessage.success(`已取消客户绑定，释放 ${releasedQuantity}`)
+}
+
+function saveCustomerDealUpdate() {
+  const order = customerDealEditingOrder.value || activeOrder.value
+  if (!order) return
+  const fromPending = reviewingPendingBinding.value
+  const systemOrderId = customerDealSystemOrderId.value
+  const editedRecords = customerDealRecords.value.map(record => ({
+    ...record,
+    dealNo: String(record.dealNo).trim(),
+    price: Number(record.price),
+    quantity: Number(record.quantity),
+    systemOrderId: systemOrderId ?? record.systemOrderId,
+  }))
+  const otherRecords = systemOrderId
+    ? (order.dealRecords || []).filter(record => record.systemOrderId && record.systemOrderId !== systemOrderId)
+    : []
+  const records = [...otherRecords, ...editedRecords]
+  customerDealError.value = bindingQuantityError(order, records.reduce((total, record) => total + record.quantity, 0))
+  if (customerDealError.value) {
+    customerDealSaveConfirmVisible.value = false
+    return
+  }
+  if (props.bindingOnly && bindingTargets[order.id]) {
+    const customer = bindingCustomerFor(order)
+    if (!customer?.customerCode) return
+    const { account, customerCode, customerFramework, assets, available } = order
+    order.bindingSourceCustomer ??= { account, customer: order.customer, customerCode, customerFramework, assets, available }
+    order.bindingTargetAccount = bindingTargets[order.id].accountId
+    Object.assign(order, customer)
+    delete bindingTargets[order.id]
+  }
+  if (props.bindingOnly) {
+    for (const record of editedRecords) {
+      if (!record.dealNo) record.dealNo = issueBindingDealNo(order)
+    }
+  }
+  consumeReleasedHtDeals(order, records, props.bindingOnly)
+  const quantity = applyCustomerDealRecords(order, records)
+  if (props.bindingOnly) {
+    const complete = bindingComplete(order)
+    order.status = complete ? 'feedbackCompleted' : 'dealAllocationPending'
+    if (complete) order.processedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+    else delete order.processedAt
+    appendHistory(order, '客户成交绑定', complete ? '原始成交已全部绑定。' : '已保存部分客户成交绑定。', order.processedAt)
+    emit('deal-recorded', { order, deal: order.deal, quantity, keepWorkspace: true })
+    if (complete || activeView.value === 'done') {
+      switchWorklistView(complete ? 'done' : 'todo')
+      selectOrder(order.id)
+    }
+  } else if (order.status === 'dealAllocationPending') {
     order.status = 'feedbackCompleted'
     order.processedAt = '2026-09-22 10:28:00'
     order.remark = `${order.remark} 已录入 ${records.length} 条客户成交记录。`
     appendHistory(order, '客户成交确认', `已录入 ${records.length} 条客户成交记录并完成订单。`, order.processedAt)
     emit('deal-recorded', { order: { ...order }, deal: { ...order.deal }, quantity })
-  } else if (order.status === 'exceptionPending' && order.exceptionOriginStatus === 'dealAllocationPending') {
-    order.exceptionDealRecorded = true
-    order.remark = `${order.remark} 已录入 ${records.length} 条客户成交记录，等待转已办。`
-    appendHistory(order, '成交信息已录入', `已录入 ${records.length} 条客户成交记录，可转已办。`)
+  } else if (order.status === 'exceptionPending' && (props.exceptionsOnly || order.exceptionOriginStatus === 'dealAllocationPending')) {
+    const hasRowAllocations = records.some(record => record.systemOrderId)
+    order.exceptionDealRecorded = !hasRowAllocations || !findUnallocatedSystemOrder(order)
+    const progress = order.exceptionDealRecorded ? '可转已办' : '待继续分配'
+    if (!hasRowAllocations) order.remark = `${order.remark} 已录入 ${records.length} 条客户成交记录，等待转已办。`
+    appendHistory(order, '成交信息已录入', `已录入 ${editedRecords.length} 条客户成交记录，${progress}。`)
   } else if (order.status === 'feedbackCompleted') {
     appendHistory(order, '客户成交信息更新', `已更新 ${records.length} 条客户成交记录。`)
     emit('deal-recorded', { order: { ...order }, deal: { ...order.deal }, quantity })
   }
   customerDealSaveConfirmVisible.value = false
   closeCustomerDealEditor()
-  ElMessage.success('客户成交信息已更新')
+  ElMessage.success(fromPending
+    ? (bindingComplete(order) ? '成交已全部绑定，可在已办查看。' : '部分绑定已保存，订单仍在待办。')
+    : '客户成交信息已更新')
+}
+function hasAllocatedDeal(order, row) {
+  return order?.dealRecords?.some(record => record.systemOrderId === row.id) ?? false
+}
+function findUnallocatedSystemOrder(order) {
+  return filledSystemOrders(order).find(row => !hasAllocatedDeal(order, row))
 }
 function openExceptionDealUpdate() {
   exceptionTransferPromptVisible.value = false
-  openCustomerDealUpdate()
+  const order = activeOrder.value
+  if (showAllocationProgress.value) {
+    openSummaryDealUpdate()
+    return
+  }
+  const pendingLine = props.exceptionsOnly && order && findUnallocatedSystemOrder(order)
+  if (pendingLine) openSystemOrderAllocation(pendingLine)
+  else openCustomerDealUpdate()
 }
 function transferExceptionToDone() {
   const order = activeOrder.value
@@ -621,7 +1019,7 @@ function placeEquityOrder() {
       symbolCode,
       accountValue: order.account,
       accountLabel: order.account,
-      frameworkName: order.customerFramework || '价格偏好',
+      frameworkName: customerFrameworkFor(order),
       type: order.orderType === 'market' ? 'market' : 'limit',
       price: toNumeric(order.price),
       quantity: ticketQuantityMode === 'amount' ? undefined : toNumeric(order.quantity),
@@ -632,7 +1030,8 @@ function placeEquityOrder() {
       algorithm,
       algorithmParams: ['POV', 'TWAP', 'VWAP'].includes(algorithm) ? order.algorithmParams || { hours: 1, minutes: 0, participation: 10 } : undefined,
       skipQuantityLimit: true,
-      counterparty: order.standard === '非标' ? 'offline' : '',
+      executionChannel: order.standard === '非标' ? 'offline' : executionChannelFor(order),
+      counterparty: order.standard === '非标' ? null : order.counterparty,
       counterparties: order.standard === '非标' ? [{ label: '线下单', value: 'offline' }] : undefined,
       note: order.remark || '',
     },
@@ -645,7 +1044,8 @@ function createSplitLine(value = null) {
     id: Date.now() + Math.random(),
     executionType: 'highTouch',
     orderStatus: '委托中',
-    counterparty: 'offline',
+    counterparty: '',
+    executionChannel: isNonstandardOrder.value ? 'offline' : 'counterparty',
     account: order?.account || 'TRS_T0 - 自营一号',
     orderType: 'limit',
     price: Number(order?.price?.replace(/,/g, '')) || 0,
@@ -695,13 +1095,18 @@ function confirmSplit() {
   if (typeError) { splitError.value = typeError; return }
   if (isApprovalPending.value) return
   if (!splitLines.value.length || splitLines.value.some(line => !line.account || splitLineValue(line) <= 0 || (line.orderType === 'limit' && Number(line.price) <= 0))) { splitError.value = `请补全每笔子单的下单账户、价格和${splitValueLabel.value}。`; return }
+  if (splitLines.value.some(line => executionChannelFor(line) === 'counterparty' && !line.counterparty)) {
+    splitError.value = '请选择每笔上手发单子单的上手方。'
+    return
+  }
   if (placedOrderValue.value + splitAllocatedQuantity.value > originalOrderValue()) { splitError.value = `拆分总${splitValueLabel.value}不能超过客户订单${splitValueLabel.value}。`; return }
   if (splitLines.value.some(hasInvalidPovSplitLine)) { splitError.value = 'POV策略运行时间须大于 0 且不超过 6 小时 30 分钟，市场成交占比必须为 1–25%。'; return }
   const submittedOrders = splitLines.value.map(line => {
-    const counterparty = line.counterparty && line.counterparty !== 'offline' ? line.counterparty : null
+    const executionChannel = executionChannelFor(line)
+    const counterparty = executionChannel === 'counterparty' ? line.counterparty : null
     const amount = isAmountOrder.value ? Number(line.amount) : null
     const quantity = isAmountOrder.value && Number(line.price) > 0 ? Number((amount / Number(line.price)).toFixed(2)) : line.quantity
-    return { ...line, quantity, inputAmount: amount, orderValueMode: isAmountOrder.value ? 'amount' : 'quantity', counterparty, executionChannel: counterparty ? 'counterparty' : 'offline' }
+    return { ...line, quantity, inputAmount: amount, orderValueMode: isAmountOrder.value ? 'amount' : 'quantity', counterparty, executionChannel }
   })
   activeOrder.value.systemOrders = [...(activeOrder.value.systemOrders || []), ...submittedOrders]
   if (isAmountOrder.value) activeOrder.value.remainingAmount = remainingOrderValue.value
@@ -738,7 +1143,7 @@ const isEditingSystemOrder = line => editingSystemOrderId.value === line.id
 function editSystemOrderLine(line) {
   if (line?.orderStatus !== '委托中') return
   editingSystemOrderId.value = line.id
-  systemOrderEditDraft.value = { ...line, orderType: normalizeOrderType(line.orderType, activeOrder.value), counterparty: line.counterparty || (activeOrder.value?.standard === '非标' ? 'offline' : '') }
+  systemOrderEditDraft.value = { ...line, orderType: normalizeOrderType(line.orderType, activeOrder.value), counterparty: line.counterparty === 'offline' ? '' : line.counterparty || '', executionChannel: executionChannelFor(line) }
 }
 function cancelSystemOrderEdit() {
   editingSystemOrderId.value = null
@@ -750,8 +1155,14 @@ function saveSystemOrderEdit(line) {
   if (!target || !draft) return
   const typeError = orderTypeError(draft.orderType, activeOrder.value)
   if (typeError) { ElMessage.error(typeError); return }
+  const executionChannel = executionChannelFor(draft)
+  if (executionChannel === 'counterparty' && !draft.counterparty) {
+    ElMessage.error('请选择上手方。')
+    return
+  }
   Object.assign(target, {
-    counterparty: draft.counterparty && draft.counterparty !== 'offline' ? draft.counterparty : null,
+    executionChannel,
+    counterparty: executionChannel === 'counterparty' ? draft.counterparty : null,
     strategy: draft.strategy,
     account: draft.account,
     orderType: draft.orderType,
@@ -797,54 +1208,140 @@ async function refreshCustomerAccount() {
 </script>
 
 <template>
-  <section class="trs-my-orders" aria-label="我的HT订单">
-    <header class="trs-my-orders-tabbar">
-      <nav aria-label="订单视图">
-        <button type="button" :class="{ active: activeView === 'todo' }" @click="switchWorklistView('todo')">待办<span>({{ todoOrders.length }})</span></button>
-        <button type="button" :class="{ active: activeView === 'done' }" @click="switchWorklistView('done')">已办<span>({{ doneOrders.length }})</span></button>
-        <button type="button" :class="{ active: activeView === 'doneAlternative' }" @click="switchWorklistView('doneAlternative')">已办（备选）<span>({{ doneOrders.length }})</span></button>
+  <section class="trs-my-orders" :class="{ 'trs-binding-workspace': bindingOnly }" :aria-label="bindingOnly ? '待绑定成交工作区' : exceptionsOnly ? '异常待处理订单' : '我的HT订单'">
+    <header :class="bindingOnly ? 'trs-binding-tabbar' : 'trs-my-orders-tabbar'">
+      <nav :class="{ 'positions-tabs workspace-trading-tabs': bindingOnly }" aria-label="订单视图">
+        <button type="button" :class="{ 'workspace-tab-button': bindingOnly, active: activeView === 'todo' }"
+          :aria-pressed="bindingOnly ? activeView === 'todo' : undefined" @click="switchWorklistView('todo')">待办<span>({{ todoOrders.length }})</span></button>
+        <button type="button" :class="{ 'workspace-tab-button': bindingOnly, active: activeView === 'done' }"
+          :aria-pressed="bindingOnly ? activeView === 'done' : undefined" @click="switchWorklistView('done')">已办<span>({{ doneOrders.length }})</span></button>
+        <button v-if="!bindingOnly" type="button" :class="{ active: activeView === 'doneAlternative' }" @click="switchWorklistView('doneAlternative')">已办（备选）<span>({{ doneOrders.length }})</span></button>
       </nav>
-      <button type="button" class="trs-return-pool" @click="emit('back-to-pool')"><el-icon><ArrowLeft /></el-icon>返回订单池</button>
+      <button v-if="!bindingOnly" type="button" class="trs-return-pool" @click="emit('back-to-pool')"><el-icon><ArrowLeft /></el-icon>返回订单池</button>
     </header>
 
     <template v-if="activeView !== 'done'">
-      <template v-if="activeOrder">
+      <template v-if="activeOrder || exceptionsOnly || bindingOnly">
       <div class="trs-my-orders-workspace">
-        <aside class="trs-order-index" aria-label="HT订单索引">
+        <aside class="trs-order-index" :aria-label="bindingOnly ? '待处理列表' : 'HT订单索引'">
           <header>
-            <h2>订单列表</h2>
-            <el-select v-model="statusFilter" multiple clearable placeholder="全部" aria-label="订单状态筛选" popper-class="variant-popper trs-status-filter-popper">
+            <h2>{{ bindingOnly ? '待处理列表' : '订单列表' }}</h2>
+            <el-select v-if="!bindingOnly" v-model="statusFilter" multiple clearable placeholder="全部" aria-label="订单状态筛选" popper-class="variant-popper trs-status-filter-popper">
               <template #tag="{ data }"><span v-if="data.length" class="trs-status-filter-summary">{{ data.length === worklistStatusValues.length ? '全部' : `已选 ${data.length}` }}</span></template>
               <template #header><el-checkbox :model-value="allStatusesSelected" :indeterminate="statusSelectionIndeterminate" @change="toggleAllStatuses">全部状态</el-checkbox></template>
               <el-option v-for="(label, value) in worklistStatusLabel" :key="value" :label="label" :value="value"><el-checkbox :model-value="statusFilter.includes(value)">{{ label }}</el-checkbox></el-option>
             </el-select>
           </header>
           <div class="trs-order-index-filters">
-            <el-input v-model="keyword" class="trs-order-keyword" :prefix-icon="keywordFocused ? undefined : Search" placeholder="标的/客户名/订单编号" clearable @focus="keywordFocused = true" @blur="keywordFocused = false" @keyup.enter="searchOrders"><template v-if="keywordFocused" #suffix><button type="button" class="trs-order-search-action" aria-label="搜索订单" @mousedown.prevent @click="searchOrders"><el-icon><Search /></el-icon></button></template></el-input>
+            <el-input v-model="keyword" class="trs-order-keyword" :prefix-icon="keywordFocused ? undefined : Search" :placeholder="bindingOnly && keywordFocused ? '' : '标的/客户名/订单编号'" aria-label="标的/客户名/订单编号" clearable @focus="keywordFocused = true" @blur="keywordFocused = false" @keyup.enter="searchOrders"><template v-if="keywordFocused" #suffix><button type="button" class="trs-order-search-action" aria-label="搜索订单" @mousedown.prevent @click="searchOrders"><el-icon><Search /></el-icon></button></template></el-input>
           </div>
           <nav class="trs-order-index-list" aria-label="选择订单">
-            <button v-for="order in filteredOrders" :key="order.id" type="button" :class="{ active: order.id === activeOrder.id }" :aria-current="order.id === activeOrder.id ? 'true' : undefined" @click="selectOrder(order.id)">
-              <span class="trs-index-underlying"><b :title="order.underlying">{{ order.underlying }}</b><span class="trs-type-tag" :class="order.standard === '非标' ? 'is-nonstandard' : ''">{{ order.standard }}</span></span>
-              <span class="trs-status-tag" :class="`is-${order.status}`">{{ worklistStatusLabel[order.status] }}</span>
-              <span class="trs-index-meta"><span><b :title="order.code">{{ order.code }}</b></span><span><i>客户</i><b :title="order.customer">{{ order.customer }}</b></span></span>
-              <small class="trs-index-order-no" :title="order.orderNo"><i>订单编号</i><b>{{ order.orderNo }}</b></small>
+            <button v-for="order in filteredOrders" :key="order.id" type="button"
+              :class="{ active: order.id === activeOrder?.id, 'trs-binding-order-card': bindingOnly }"
+              :aria-current="order.id === activeOrder?.id ? 'true' : undefined" @click="selectOrder(order.id)">
+              <template v-if="bindingOnly">
+                <span class="trs-binding-order-title">
+                  <b :title="order.underlying">{{ order.underlying }}</b>
+                  <span class="trs-binding-order-code" :title="order.code">{{ order.code }}</span>
+                </span>
+                <span class="trs-binding-order-customer" :title="order.customer"><span>客户名</span><b>{{ order.customer }}</b></span>
+                <span v-if="!bindingTotal(order)" class="trs-status-tag pending-source-label">等待原始成交</span>
+              </template>
+              <template v-else>
+                <span class="trs-index-underlying">
+                  <b :title="order.underlying">{{ order.underlying }}</b>
+                  <span class="trs-type-tag" :class="order.standard === '非标' ? 'is-nonstandard' : ''">{{ order.standard }}</span>
+                </span>
+                <span class="trs-status-tag" :class="`is-${worklistStatus(order)}`">{{ worklistStatusLabel[worklistStatus(order)] }}</span>
+                <span class="trs-index-meta">
+                  <span><b :title="order.code">{{ order.code }}</b></span>
+                  <span><i>客户</i><b :title="order.customer">{{ order.customer }}</b></span>
+                </span>
+                <small class="trs-index-order-no" :title="order.orderNo"><i>订单编号</i><b>{{ order.orderNo }}</b></small>
+              </template>
             </button>
             <p v-if="!filteredOrders.length" class="trs-order-index-empty" aria-live="polite">{{ emptyOrderListText }}</p>
           </nav>
-          <footer><span>共 {{ filteredOrders.length }} 条</span><el-pagination small background layout="prev, pager, next" :total="filteredOrders.length" :page-size="10" /></footer>
+          <footer><span>共 {{ filteredOrders.length }} 条</span><el-pagination v-if="!bindingOnly" small background layout="prev, pager, next" :total="filteredOrders.length" :page-size="10" /></footer>
         </aside>
 
-        <main class="trs-order-workbench">
-          <header class="trs-workbench-heading">
-            <div><div class="trs-workbench-title"><h1>{{ activeOrder.underlying }}</h1><span class="trs-type-tag" :class="activeOrder.standard === '非标' ? 'is-nonstandard' : ''">{{ activeOrder.standard }}</span><span class="trs-status-tag" :class="`is-${activeOrder.status}`">{{ worklistStatusLabel[activeOrder.status] }}</span></div><p>{{ activeOrder.orderNo }} · {{ activeOrder.account }}</p></div>
+        <main v-if="activeOrder" class="trs-order-workbench" :aria-label="bindingOnly ? '待办订单详情' : undefined">
+          <header v-if="!bindingOnly" class="trs-workbench-heading">
+            <div><div class="trs-workbench-title"><h1>{{ activeOrder.underlying }}</h1><span class="trs-type-tag" :class="activeOrder.standard === '非标' ? 'is-nonstandard' : ''">{{ activeOrder.standard }}</span><span class="trs-status-tag" :class="`is-${worklistStatus(activeOrder)}`">{{ worklistStatusLabel[worklistStatus(activeOrder)] }}</span></div><p>{{ activeOrder.orderNo }} · {{ activeOrder.account }}</p></div>
             <ol class="trs-order-progress" aria-label="订单处理进度"><li v-for="step in progressSteps" :key="step.id" :class="{ complete: step.complete }">{{ step.label }}</li></ol>
           </header>
 
-          <section class="trs-customer-summary"><header><h3>客户信息</h3><div class="trs-customer-refresh"><span>{{ customerRefreshTime }}</span><button type="button" :disabled="customerRefreshing" aria-label="刷新客户账户信息" @click="refreshCustomerAccount"><el-icon :class="{ 'is-refreshing': customerRefreshing }"><RefreshRight /></el-icon>刷新</button></div></header><div><dl><dt>客户名</dt><dd>{{ activeOrder.customer }}</dd></dl><dl><dt>客户编号</dt><dd>{{ activeOrder.customerCode }}</dd></dl><dl><dt>客户框架</dt><dd>{{ customerFrameworkLabel }}</dd></dl><dl><dt>交易账户</dt><dd>{{ activeOrder.account }}</dd></dl><dl><dt>当前总资产(CNY)</dt><dd class="trs-numeric">{{ currencyValue(activeOrder.assets) }}</dd></dl><dl><dt>账户可用(CNY)</dt><dd class="trs-numeric">{{ currencyValue(activeOrder.available) }}</dd></dl></div></section>
+          <section v-if="bindingOnly" class="trs-instrument-overview workspace-panel" aria-label="标的概览">
+            <div class="trs-instrument-identity">
+              <div class="trs-instrument-name"><strong>{{ activeOrder.underlying }}</strong><span>{{ activeOrder.code }}</span></div>
+              <div class="trs-instrument-order"><span>{{ activeOrder.orderNo }}</span><span class="instruction-side" :class="activeOrder.direction === '卖出' ? 'is-sell' : 'is-buy'">{{ activeOrder.direction }}</span><span>{{ activeOrder.attribute }}</span></div>
+            </div>
+            <div class="trs-instrument-metrics">
+              <span>原始成交 <b>{{ formatCompletedDealQuantity(originalBindingQuantity) }}</b></span>
+              <span>已绑定 <b>{{ formatCompletedDealQuantity(allocatedBindingQuantity) }}</b></span>
+              <span>待绑定 <b>{{ formatCompletedDealQuantity(Math.max(0, originalBindingQuantity - allocatedBindingQuantity)) }}</b></span>
+            </div>
 
-          <div class="trs-summary-panels">
-            <section class="trs-summary-panel"><header><h3>客户下单信息</h3><button type="button" class="trs-order-history-trigger" @click="openOrderHistory(activeOrder)">历史记录</button></header><div class="trs-description-scroll"><TrsCustomerOrderInfo :active-order="activeOrder" :split-input-label="splitInputLabel" :is-amount-order="isAmountOrder" /></div><footer class="trs-summary-actions" :class="{ 'is-split-open': splitVisible }"><template v-if="isDoneAlternative"><span class="trs-summary-action-placeholder" aria-hidden="true"></span></template><template v-else-if="splitVisible"><span class="trs-summary-action-placeholder" aria-hidden="true"></span><button type="button" class="trs-collapse-split" @click="splitVisible = false">收起拆单</button></template><template v-else-if="isExceptionPending"><button type="button" @click="transferExceptionToDone">转已办</button></template><template v-else-if="isApprovalPending"><button type="button" @click="openApproval">查看审批详情</button></template><template v-else-if="isCancelAllocationPending"><span class="trs-summary-action-placeholder">等待上手方撤单结果</span></template><template v-else-if="isDealAllocationPending"><span class="trs-summary-action-placeholder">上手方已成交，待分配客户成交</span></template><template v-else><button type="button" class="is-place-order" :disabled="isOrderFullyPlaced" :title="isOrderFullyPlaced ? '客户订单已全部下单' : undefined" @click="placeEquityOrder">下单</button><button v-if="activeOrder.status === 'orderPending'" type="button" @click="openApproval">转审批</button><button v-if="!isOrderPlaced" type="button" class="is-danger" @click="openReject">拒单</button></template></footer></section>
-            <section class="trs-summary-panel"><header><h3>成交信息</h3><button type="button" class="trs-deal-add-record" :class="{ 'is-unavailable': !canUpdateCustomerDeal }" :aria-disabled="!canUpdateCustomerDeal" :title="canUpdateCustomerDeal ? undefined : '请先下单且有成交数据才可更新成交信息。'" @click="addCustomerDealRecord">新增成交记录</button></header><template v-if="customerDealEditing"><div class="trs-customer-deal-editor"><div class="trs-customer-deal-editor-head"><span>成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量<i>*</i></span><span aria-hidden="true"></span></div><div v-for="record in customerDealRecords" :key="record.id" class="trs-customer-deal-editor-row"><el-input v-model="record.dealNo" placeholder="请输入" aria-label="成交编号" /><el-input v-model="record.price" inputmode="decimal" placeholder="请输入" aria-label="成交价格" /><el-input v-model="record.quantity" inputmode="decimal" placeholder="请输入" aria-label="成交数量" /><button type="button" class="trs-deal-record-remove" :disabled="customerDealRecords.length === 1" :aria-label="`删除成交记录 ${record.dealNo || ''}`" @click="removeCustomerDealRecord(record.id)">删除</button></div><p v-if="customerDealError" class="trs-action-validation is-error">{{ customerDealError }}</p></div><footer class="trs-deal-actions is-editing"><button type="button" @click="closeCustomerDealEditor">取消</button><button type="button" class="is-primary" @click="requestCustomerDealSave">保存</button></footer></template><template v-else><div class="trs-deal-grid trs-deal-grid--compact"><dl><dt>成交编号</dt><dd>{{ displayedDealNo }}</dd></dl><dl><dt>成交价格</dt><dd>{{ displayedDealPrice }}</dd></dl><dl><dt>成交数量</dt><dd>{{ displayedDealQuantity }}</dd></dl></div><footer class="trs-deal-actions"><button type="button" :class="{ 'is-unavailable': !canUpdateCustomerDeal }" :aria-disabled="!canUpdateCustomerDeal" :title="canUpdateCustomerDeal ? undefined : '请先下单且有成交数据才可更新成交信息。'" @click="openCustomerDealUpdate">更新客户成交信息</button></footer></template></section>
+          </section>
+          <div class="trs-workbench-summary" :class="{ 'workspace-panel is-binding-summary': bindingOnly }">
+            <section class="trs-customer-summary">
+              <header>
+                <h3>客户信息</h3>
+                <div class="trs-customer-refresh">
+                  <span>{{ customerRefreshTime }}</span>
+                  <button type="button" :disabled="customerRefreshing" aria-label="刷新客户账户信息" @click="refreshCustomerAccount">
+                    <el-icon :class="{ 'is-refreshing': customerRefreshing }"><RefreshRight /></el-icon>刷新
+                  </button>
+                </div>
+              </header>
+              <label v-if="bindingOnly" class="trs-binding-account">
+                <span>下单账户</span>
+                <el-select :model-value="selectedBindingAccount" placeholder="请选择下单账户" aria-label="下单账户"
+                  popper-class="variant-popper binding-account-popper" @change="chooseBindingAccount">
+                  <el-option v-for="account in bindingAccountOptions" :key="account.id" :value="account.id"
+                    :label="`${account.id} - ${account.name}`" />
+                </el-select>
+              </label>
+              <div>
+                <dl><dt>客户名</dt><dd>{{ customerSummary?.customer || '--' }}</dd></dl>
+                <dl><dt>客户编号</dt><dd>{{ customerSummary?.customerCode || '--' }}</dd></dl>
+                <dl class="trs-customer-framework"><dt>客户框架</dt><dd>{{ customerFrameworkFor(customerSummary) || '--' }}</dd></dl>
+                <dl v-if="!bindingOnly"><dt>交易账户</dt><dd>{{ customerSummary?.account || '--' }}</dd></dl>
+                <dl class="trs-customer-asset"><dt>当前总资产(CNY)</dt><dd class="trs-numeric">{{ currencyValue(customerSummary?.assets) || '--' }}</dd></dl>
+                <dl class="trs-customer-asset"><dt>账户可用(CNY)</dt><dd class="trs-numeric">{{ currencyValue(customerSummary?.available) || '--' }}</dd></dl>
+              </div>
+            </section>
+
+            <div class="trs-summary-panels">
+              <section v-if="!bindingOnly" class="trs-summary-panel"><header><h3>客户下单信息</h3><button type="button" class="trs-order-history-trigger" @click="openOrderHistory(activeOrder)">历史记录</button></header><div class="trs-description-scroll"><TrsCustomerOrderInfo :active-order="activeOrder" :split-input-label="splitInputLabel" :is-amount-order="isAmountOrder" /></div><footer class="trs-summary-actions" :class="{ 'is-split-open': splitVisible }"><template v-if="isDoneAlternative"><span class="trs-summary-action-placeholder" aria-hidden="true"></span></template><template v-else-if="splitVisible"><span class="trs-summary-action-placeholder" aria-hidden="true"></span><button type="button" class="trs-collapse-split" @click="splitVisible = false">收起拆单</button></template><template v-else-if="isExceptionPending"><button type="button" @click="transferExceptionToDone">转已办</button></template><template v-else-if="isApprovalPending"><button type="button" @click="openApproval">查看审批详情</button></template><template v-else-if="isCancelAllocationPending"><span class="trs-summary-action-placeholder">等待上手方撤单结果</span></template><template v-else-if="isDealAllocationPending"><span class="trs-summary-action-placeholder">上手方已成交，待分配客户成交</span></template><template v-else><button type="button" class="is-place-order" :disabled="isOrderFullyPlaced" :title="isOrderFullyPlaced ? '客户订单已全部下单' : undefined" @click="placeEquityOrder">下单</button><button v-if="activeOrder.status === 'orderPending'" type="button" @click="openApproval">转审批</button><button v-if="!isOrderPlaced" type="button" class="is-danger" @click="openReject">拒单</button></template></footer></section>
+              <section class="trs-summary-panel" :class="{ 'trs-binding-deal-panel': bindingOnly }">
+                <header v-if="bindingOnly">
+                  <h3>客户成交记录 <span class="trs-binding-record-count">{{ activeOrder.dealRecords?.length || 0 }} 笔</span></h3>
+                  <el-button class="trs-binding-add-record" size="small" :icon="Plus" :disabled="!canUpdateCustomerDeal"
+                    @click="addCustomerDealRecord">新增成交记录</el-button>
+                </header>
+                <header v-else><h3>{{ customerDealSystemOrderId ? `成交分配 · ${allocatedCounterpartyName}` : '成交信息' }}</h3><button type="button" class="trs-deal-add-record" :class="{ 'is-unavailable': !canUpdateCustomerDeal }" :aria-disabled="!canUpdateCustomerDeal" :title="canUpdateCustomerDeal ? undefined : '请先下单且有成交数据才可更新成交信息。'" @click="addCustomerDealRecord">新增成交记录</button></header><template v-if="customerDealEditing"><div class="trs-customer-deal-editor"><div class="trs-customer-deal-editor-head"><span v-if="!bindingOnly">成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量<i>*</i></span><span aria-hidden="true"></span></div><div v-for="record in customerDealRecords" :key="record.id" class="trs-customer-deal-editor-row"><el-input v-if="!bindingOnly" v-model="record.dealNo" placeholder="请输入" aria-label="成交编号" /><el-input v-model="record.price" inputmode="decimal" placeholder="请输入" aria-label="成交价格" /><el-input v-model="record.quantity" inputmode="decimal" placeholder="请输入" aria-label="成交数量" /><button type="button" class="trs-deal-record-remove" :disabled="customerDealRecords.length === 1" :aria-label="`删除成交记录 ${record.dealNo || ''}`" @click="removeCustomerDealRecord(record.id)">删除</button></div><p v-if="customerDealError" class="trs-action-validation is-error">{{ customerDealError }}</p></div><footer class="trs-deal-actions is-editing"><button type="button" @click="closeCustomerDealEditor">取消</button><button type="button" class="is-primary" @click="requestCustomerDealSave">保存</button></footer></template>
+                <TradingTable v-else-if="bindingOnly" class="orders-table trs-binding-record-table"
+                  :data="activeOrder.dealRecords || []" row-key="id" max-height="200" empty-text="暂无客户成交记录" copyable-identifiers>
+                  <el-table-column prop="dealNo" label="成交编号" min-width="112" show-overflow-tooltip />
+                  <el-table-column label="成交价格" min-width="78" align="right">
+                    <template #default="{ row }">
+                      <button type="button" class="trs-binding-edit-price" :aria-label="`更新成交 ${row.dealNo}`"
+                        @click="openSummaryDealUpdate()">{{ Number(row.price).toFixed(2) }}</button>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="成交数量" min-width="78" align="right">
+                    <template #default="{ row }">{{ formatSplitValue(row.quantity, false) }}</template>
+                  </el-table-column>
+                  <el-table-column width="34" align="center">
+                    <template #default="{ row }">
+                      <el-button link :icon="Delete" :aria-label="`删除成交 ${row.dealNo}`"
+                        :disabled="!canCancelCustomerDeal(activeOrder)" @click="openCustomerDealCancel(activeOrder, row.id)" />
+                    </template>
+                  </el-table-column>
+                </TradingTable>
+                <template v-else><div class="trs-deal-grid trs-deal-grid--compact"><dl v-if="!bindingOnly"><dt>成交编号</dt><dd>{{ displayedDealNo }}</dd></dl><dl><dt>成交价格</dt><dd>{{ displayedDealPrice }}</dd></dl><dl><dt>成交数量</dt><dd>{{ displayedDealQuantity }}</dd></dl></div><footer v-if="!bindingOnly || activeView === 'todo'" class="trs-deal-actions"><button type="button" :class="{ 'is-unavailable': !canUpdateCustomerDeal }" :aria-disabled="!canUpdateCustomerDeal" :title="canUpdateCustomerDeal ? undefined : '请先下单且有成交数据才可更新成交信息。'" @click="openSummaryDealUpdate(true)">更新客户成交信息</button><button v-if="!exceptionsOnly && !bindingOnly" type="button" class="trs-deal-cancel" :class="{ 'is-unavailable': !canCancelCustomerDeal(activeOrder) }" :disabled="!canCancelCustomerDeal(activeOrder)" :title="canCancelCustomerDeal(activeOrder) ? undefined : '当前订单暂无已绑定的成交记录'" @click="openCustomerDealCancel(activeOrder)">取消交易</button></footer></template></section>
+            </div>
           </div>
           <section v-if="splitVisible" class="trs-inline-split" aria-label="拆分客户订单">
             <div class="trs-split-tools">
@@ -856,31 +1353,71 @@ async function refreshCustomerAccount() {
             </div>
             <p v-if="splitError" class="trs-split-validation is-error">{{ splitError }}</p>
           </section>
-          <section v-else class="trs-split-details" aria-label="下单明细">
+          <section v-else class="trs-split-details" :class="{ 'has-editable-orders': !bindingOnly && activeOrder.systemOrders?.some(line => line.orderStatus === '委托中') }"
+            :aria-label="bindingOnly ? '原始成交明细' : '下单明细'">
             <header>
-              <div><h2>下单明细</h2><span v-if="activeOrder.systemOrders?.length">已提交上手方订单</span></div>
-              <strong v-if="activeOrder.systemOrders?.length">客户订单{{ splitValueLabel }}：{{ originalSplitValueDisplay }}</strong>
+              <div><h2>{{ bindingOnly ? '原始成交明细' : '下单明细' }}</h2><span v-if="showAllocationProgress">已分配 {{ allocatedRowCount }} / {{ filledAllocationRows.length }} 笔</span><span v-else-if="!bindingOnly && activeOrder.systemOrders?.length">已提交上手方订单</span></div>
+              <div v-if="bindingOnly" class="trs-binding-progress" aria-label="绑定进度">
+                <span v-if="!originalBindingQuantity">等待原始成交</span>
+                <span>成交数量 {{ formatCompletedDealQuantity(originalBindingQuantity) }}</span>
+                <span>已绑定 {{ formatCompletedDealQuantity(allocatedBindingQuantity) }}</span>
+                <el-progress :percentage="bindingProgress" :stroke-width="5" :show-text="false" aria-label="成交绑定进度" />
+                <strong>{{ bindingProgress }}%</strong>
+              </div>
+              <strong v-else-if="activeOrder.systemOrders?.length">客户订单{{ splitValueLabel }}：{{ originalSplitValueDisplay }}</strong>
             </header>
-            <TrsSystemOrdersTable :active-order="activeOrder" :split-input-label="splitInputLabel" :split-counterparties="splitCounterparties" :is-editing-system-order="isEditingSystemOrder" :format-split-value="formatSplitValue" v-model:system-order-edit-draft="systemOrderEditDraft" @save="saveSystemOrderEdit" @cancel-edit="cancelSystemOrderEdit" @edit="editSystemOrderLine" @cancel-line="openLineCancel" />
+            <InstructionDetailTable v-if="bindingOnly" v-model="originalTradePreferences" :rows="originalTradeRows"
+              :columns="originalTradeColumns" :shown="showOriginalTradeField" :format-quantity="formatOriginalTradeQuantity"
+              :status-visual="() => orderStatusVisual('全成')" empty-text="暂无原始成交" />
+            <TrsSystemOrdersTable v-else :active-order="activeOrder" :split-input-label="splitInputLabel" :split-counterparties="selectableSplitCounterparties" :is-editing-system-order="isEditingSystemOrder" :format-split-value="formatSplitValue" v-model:system-order-edit-draft="systemOrderEditDraft" @save="saveSystemOrderEdit" @cancel-edit="cancelSystemOrderEdit" @edit="editSystemOrderLine" @cancel-line="openLineCancel">
+              <template v-if="exceptionsOnly && isExceptionPending" #filled-action="{ row }">
+                <el-button link type="primary" @click="openSystemOrderAllocation(row)">
+                  {{ hasAllocatedDeal(activeOrder, row) ? '修改分配' : '成交分配' }}
+                </el-button>
+              </template>
+            </TrsSystemOrdersTable>
           </section>
         </main>
+        <section v-else class="trs-my-orders-empty" aria-live="polite">{{ emptyOrderListText }}</section>
       </div>
       </template>
       <section v-else class="trs-my-orders-empty" aria-live="polite">未找到匹配的待办订单</section>
     </template>
     <section v-else class="trs-done-orders">
-      <section class="trs-done-filters" aria-label="已办订单查询条件">
+      <form v-if="bindingOnly" class="order-filters binding-done-filters" aria-label="已办订单查询条件" @submit.prevent="applyDoneFilters">
+        <el-input v-model="doneFilters.customer" class="binding-customer-filter" placeholder="客户名" aria-label="客户名" clearable />
+        <el-input v-model="doneFilters.customerCode" class="binding-customer-filter" placeholder="客户编号" aria-label="客户编号" clearable />
+        <el-input v-model="doneFilters.orderNo" class="order-number-filter" placeholder="订单编号" aria-label="订单编号" clearable />
+        <el-input v-model="doneFilters.underlying" class="order-symbol-filter" :prefix-icon="Search" placeholder="标的物" aria-label="标的物" clearable />
+        <el-select v-model="doneFilters.status" class="order-status-filter" placeholder="订单状态" aria-label="订单状态" popper-class="variant-popper" :offset="2">
+          <el-option label="全部状态" value="" />
+          <el-option v-for="(label, value) in visibleDoneStatuses" :key="value" :label="label" :value="value" />
+        </el-select>
+        <el-popover trigger="click" placement="bottom-start" :width="260" popper-class="variant-popper order-filter-more-popper">
+          <template #reference>
+            <el-button class="order-filter-more binding-filter-more" aria-label="更多筛选条件">更多<el-icon><ArrowDownBold /></el-icon></el-button>
+          </template>
+          <div class="order-filter-more-panel">
+            <label>客户名<el-input v-model="doneFilters.customer" placeholder="客户名" clearable /></label>
+            <label>客户编号<el-input v-model="doneFilters.customerCode" placeholder="客户编号" clearable /></label>
+          </div>
+        </el-popover>
+        <el-button class="filter-query" native-type="submit">查询</el-button>
+        <el-button link @click="resetDoneFilters">重置</el-button>
+      </form>
+      <section v-else class="trs-done-filters" aria-label="已办订单查询条件">
         <label>客户名<el-input v-model="doneFilters.customer" placeholder="请输入" clearable /></label>
         <label>客户编号<el-input v-model="doneFilters.customerCode" placeholder="请输入" clearable /></label>
         <label>订单编号<el-input v-model="doneFilters.orderNo" placeholder="请输入" clearable /></label>
         <label>标的物<el-input v-model="doneFilters.underlying" placeholder="请输入" clearable /></label>
-        <label>订单状态<el-select v-model="doneFilters.status" placeholder="全部" clearable><el-option v-for="(label, value) in doneStatusLabel" :key="value" :label="label" :value="value" /></el-select></label>
+        <label>订单状态<el-select v-model="doneFilters.status" placeholder="全部" clearable><el-option v-for="(label, value) in visibleDoneStatuses" :key="value" :label="label" :value="value" /></el-select></label>
         <button type="button" class="is-primary" @click="applyDoneFilters">查询</button>
         <button type="button" @click="resetDoneFilters">重置</button>
       </section>
-      <div class="trs-done-batch-actions"><button type="button" class="trs-done-batch-email" :disabled="!selectedCompletedDoneOrders.length" @click="sendSelectedDoneEmails">批量发送邮件<span v-if="selectedCompletedDoneOrders.length">（{{ selectedCompletedDoneOrders.length }}）</span></button></div>
+      <div v-if="!bindingOnly" class="trs-done-batch-actions"><button type="button" class="trs-done-batch-email" :disabled="!selectedCompletedDoneOrders.length" @click="sendSelectedDoneEmails">批量发送邮件<span v-if="selectedCompletedDoneOrders.length">（{{ selectedCompletedDoneOrders.length }}）</span></button></div>
       <div class="trs-done-table-wrap">
-      <TrsDoneOrdersTable :paged-done-orders="pagedDoneOrders" v-model:visible-done-column-keys="visibleDoneColumnKeys" :done-column-options="doneColumnOptions" :done-column-defaults="doneColumnDefaults" :done-status-label="doneStatusLabel" :done-order-input-value="doneOrderInputValue" :done-order-output-value="doneOrderOutputValue" :done-system-order-value="doneSystemOrderValue" :done-system-order-price="doneSystemOrderPrice" :done-system-order-input-value="doneSystemOrderInputValue" :done-system-order-deal-amount="doneSystemOrderDealAmount" :done-system-order-deal-quantity="doneSystemOrderDealQuantity" :done-system-order-status="doneSystemOrderStatus" :done-deal-no="doneDealNo" :done-deal-price="doneDealPrice" :done-deal-quantity="doneDealQuantity" @selection-change="updateDoneSelection" @history="openOrderHistory" @send-email="sendDoneEmail" @deal-update="openDoneCustomerDealUpdate" />
+      <TrsDoneOrdersTable :binding-only="bindingOnly" :paged-done-orders="pagedDoneOrders" :sort-state="doneSort"
+        :row-offset="(donePage - 1) * donePageSize" @sort="toggleDoneSort" v-model:visible-done-column-keys="visibleDoneColumnKeys" :done-column-options="doneColumnOptions" :done-column-defaults="doneColumnDefaults" :done-status-label="doneStatusLabel" :done-order-input-value="doneOrderInputValue" :done-order-output-value="doneOrderOutputValue" :done-system-order-value="doneSystemOrderValue" :done-system-order-price="doneSystemOrderPrice" :done-system-order-input-value="doneSystemOrderInputValue" :done-system-order-deal-amount="doneSystemOrderDealAmount" :done-system-order-deal-quantity="doneSystemOrderDealQuantity" :done-system-order-status="doneSystemOrderStatus" :done-deal-no="doneDealNo" :done-deal-price="doneDealPrice" :done-deal-quantity="doneDealQuantity" @selection-change="updateDoneSelection" @history="openOrderHistory" @send-email="sendDoneEmail" @deal-update="openDoneCustomerDealUpdate" @deal-cancel="openCustomerDealCancel" />
       </div>
       <footer class="trs-done-pagination"><span>共 {{ filteredDoneOrders.length }} 条</span><el-pagination v-model:current-page="donePage" small background layout="prev, pager, next" :total="filteredDoneOrders.length" :page-size="donePageSize" /></footer>
     </section>
@@ -889,8 +1426,225 @@ async function refreshCustomerAccount() {
     <BaseDialog v-model="lineCancelVisible" title="确认撤单" width="420px" align-center append-to-body class="trs-action-dialog"><div class="trs-action-dialog-body"><p>确认撤销该笔上手方订单？撤单后不可恢复。</p></div><template #footer><el-button @click="lineCancelVisible = false">取消[Esc]</el-button><el-button type="danger" @click="confirmLineCancel">确认撤单[Enter]</el-button></template></BaseDialog>
     <BaseDialog v-model="rejectVisible" :title="rejectionDialogTitle" width="480px" align-center append-to-body class="trs-action-dialog"><div class="trs-action-dialog-body"><p>{{ rejectionDialogHint }}</p><label class="trs-action-field is-required">拒绝原因<el-input v-model="rejectionReason" type="textarea" :rows="4" maxlength="300" show-word-limit placeholder="请填写拒绝原因" /></label><p v-if="rejectError" class="trs-action-validation is-error">{{ rejectError }}</p></div><template #footer><el-button @click="rejectVisible = false">取消[Esc]</el-button><el-button type="danger" @click="confirmReject">{{ rejectionConfirmLabel }}[Enter]</el-button></template></BaseDialog>
     <OrderHistoryDialog v-model="doneHistoryVisible" :record="historyDialogRecord" />
-    <BaseDialog :model-value="doneCustomerDealEditVisible" title="更新客户成交信息" width="680px" align-center append-to-body class="trs-action-dialog" @update:model-value="visible => visible ? doneCustomerDealEditVisible = true : closeCustomerDealEditor()"><div class="trs-action-dialog-body"><button type="button" class="trs-deal-add-record" @click="addCustomerDealRecord">新增成交记录</button><div class="trs-customer-deal-editor"><div class="trs-customer-deal-editor-head"><span>成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量<i>*</i></span><span aria-hidden="true"></span></div><div v-for="record in customerDealRecords" :key="record.id" class="trs-customer-deal-editor-row"><el-input v-model="record.dealNo" placeholder="请输入" aria-label="成交编号" /><el-input v-model="record.price" inputmode="decimal" placeholder="请输入" aria-label="成交价格" /><el-input v-model="record.quantity" inputmode="decimal" placeholder="请输入" aria-label="成交数量" /><button type="button" class="trs-deal-record-remove" :disabled="customerDealRecords.length === 1" :aria-label="`删除成交记录 ${record.dealNo || ''}`" @click="removeCustomerDealRecord(record.id)">删除</button></div><p v-if="customerDealError" class="trs-action-validation is-error">{{ customerDealError }}</p></div></div><template #footer><el-button @click="closeCustomerDealEditor">取消[Esc]</el-button><el-button type="primary" @click="requestCustomerDealSave">保存[Enter]</el-button></template></BaseDialog>
-    <BaseDialog v-model="customerDealSaveConfirmVisible" title="确认保存成交信息" width="420px" align-center append-to-body class="trs-action-dialog"><div class="trs-action-dialog-body"><p>确认保存 {{ customerDealRecords.length }} 条成交记录？保存后将更新客户成交结果。</p></div><template #footer><el-button @click="customerDealSaveConfirmVisible = false">返回修改[Esc]</el-button><el-button type="primary" @click="saveCustomerDealUpdate">确认保存[Enter]</el-button></template></BaseDialog>
+    <BaseDialog :model-value="doneCustomerDealEditVisible" title="更新客户成交信息" width="680px" align-center append-to-body class="trs-action-dialog" @update:model-value="visible => visible ? doneCustomerDealEditVisible = true : closeCustomerDealEditor()"><div class="trs-action-dialog-body"><button type="button" class="trs-deal-add-record" @click="addCustomerDealRecord">新增成交记录</button><div class="trs-customer-deal-editor"><div class="trs-customer-deal-editor-head"><span>成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量<i>*</i></span><span aria-hidden="true"></span></div><div v-for="record in customerDealRecords" :key="record.id" class="trs-customer-deal-editor-row"><el-input v-model="record.dealNo" placeholder="请输入" aria-label="成交编号" /><el-input v-model="record.price" inputmode="decimal" placeholder="请输入" aria-label="成交价格" /><el-input v-model="record.quantity" inputmode="decimal" placeholder="请输入" aria-label="成交数量" /><button type="button" class="trs-deal-record-remove" :disabled="customerDealRecords.length === 1" :aria-label="`删除成交记录 ${record.dealNo || ''}`" @click="removeCustomerDealRecord(record.id)">删除</button></div><p v-if="customerDealError" class="trs-action-validation is-error">{{ customerDealError }}</p></div></div><template #footer><el-button v-if="!bindingOnly && canCancelCustomerDeal(customerDealEditingOrder)" type="danger" plain @click="openCustomerDealCancel(customerDealEditingOrder)">取消交易</el-button><el-button @click="closeCustomerDealEditor">取消[Esc]</el-button><el-button type="primary" @click="requestCustomerDealSave">保存[Enter]</el-button></template></BaseDialog>
+    <BaseDialog :model-value="Boolean(dealCancelOrder)" title="取消交易" width="460px" align-center append-to-body class="trs-action-dialog" @update:model-value="visible => { if (!visible) closeCustomerDealCancel() }">
+      <div v-if="dealCancelOrder" class="trs-action-dialog-body">
+        <p>解除成交与 {{ dealCancelOrder.customer }} 的绑定后，该笔成交数量将重新可用。</p>
+        <p v-if="cancellableDealRecords.length === 1">确认后，对应客户持仓将从所有持仓隐藏，原委托将标记为交易取消。</p>
+        <el-radio-group v-model="dealToCancelId" class="trs-deal-cancel-records" aria-label="选择要取消的成交">
+          <el-radio v-for="deal in cancellableDealRecords" :key="deal.id" :value="deal.id">
+            {{ deal.dealNo }} · {{ Number(deal.price).toFixed(2) }} · {{ formatCompletedDealQuantity(deal.quantity) }}
+          </el-radio>
+        </el-radio-group>
+      </div>
+      <template #footer>
+        <el-button @click="closeCustomerDealCancel">返回</el-button>
+        <el-button type="danger" :disabled="dealToCancelId === null" @click="confirmCustomerDealCancel">确认取消交易</el-button>
+      </template>
+    </BaseDialog>
+    <BaseDialog v-model="customerDealSaveConfirmVisible" title="确认保存成交信息" width="420px" align-center append-to-body class="trs-action-dialog">
+      <div class="trs-action-dialog-body">
+        <template v-if="reviewingPendingBinding">
+          <p>绑定至 {{ bindingCustomerFor(customerDealEditingOrder)?.customer }} · {{ bindingCustomerFor(customerDealEditingOrder)?.account }}</p>
+          <p>本次保存 {{ customerDealRecords.length }} 条成交记录，合计 {{ formatCompletedDealQuantity(pendingReviewQuantity) }}。</p>
+          <p>{{ pendingReviewRemainder > 1e-8 ? `保存后仍有 ${formatCompletedDealQuantity(pendingReviewRemainder)} 待绑定。` : '全部绑定后，订单将转入已办。' }}</p>
+        </template>
+        <p v-else>确认保存 {{ customerDealRecords.length }} 条成交记录？保存后将更新客户成交结果。</p>
+      </div>
+      <template #footer>
+        <el-button @click="customerDealSaveConfirmVisible = false">返回修改[Esc]</el-button>
+        <el-button type="primary" @click="saveCustomerDealUpdate">确认保存[Enter]</el-button>
+      </template>
+    </BaseDialog>
     <BaseDialog v-model="exceptionTransferPromptVisible" title="请先更新成交信息" width="420px" align-center append-to-body class="trs-action-dialog"><div class="trs-action-dialog-body"><p>该异常订单存在已成交的上手方订单。请先录入客户成交信息，完成后再转已办。</p></div><template #footer><el-button @click="exceptionTransferPromptVisible = false">取消[Esc]</el-button><el-button type="primary" @click="openExceptionDealUpdate">更新成交信息[Enter]</el-button></template></BaseDialog>
   </section>
 </template>
+
+<style scoped>
+.trs-binding-workspace { container-type: inline-size; }
+.trs-binding-tabbar { background: var(--el-bg-color); }
+.trs-binding-workspace .trs-my-orders-workspace {
+  grid-template-columns: clamp(170px, 16%, 224px) minmax(0, 1fr);
+}
+.trs-binding-workspace .trs-order-index { border: 0; }
+.trs-binding-workspace .trs-order-keyword :deep(.el-input__wrapper),
+.trs-binding-workspace .trs-order-keyword :deep(.el-input__inner) { min-width: 0; }
+.trs-status-tag.pending-source-label {
+  border: 1px solid var(--el-border-color);
+  color: var(--el-text-color-regular);
+}
+.variants-app .order-filters.binding-done-filters > .binding-customer-filter { width: 124px; }
+.variants-app .binding-done-filters > .binding-filter-more { display: none; }
+@container (max-width: 735px) {
+  .variants-app .order-filters.binding-done-filters > .binding-customer-filter { display: none; }
+  .variants-app .binding-done-filters > .binding-filter-more { display: inline-flex; }
+  .variants-app .order-filters.binding-done-filters > .el-input { min-width: 0; }
+}
+ .trs-instrument-overview { padding: 12px; }
+.trs-instrument-identity { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--el-text-color-secondary); }
+.trs-instrument-identity strong { color: var(--el-text-color-primary); font-size: 14px; }
+.trs-instrument-order { margin-inline-start: 8px; }
+.trs-instrument-metrics { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: var(--el-text-color-secondary); }
+.trs-instrument-metrics span { display: grid; gap: 4px; }
+.trs-instrument-metrics b { color: var(--el-text-color-primary); font-size: 13px; }
+.trs-instrument-metrics span:nth-child(3) b { color: var(--el-color-primary); }
+.trs-workbench-summary { display: contents; }
+.trs-workbench-summary.is-binding-summary {
+  display: flex;
+  flex-direction: column;
+}
+.trs-binding-workspace .trs-order-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(180px, 1fr);
+  gap: 8px;
+  padding: 8px;
+}
+.is-binding-summary .trs-customer-summary,
+.is-binding-summary .trs-binding-deal-panel {
+  border: 0;
+  border-radius: 0;
+}
+.is-binding-summary .trs-customer-summary { border-block-end: 1px solid var(--el-border-color-lighter); }
+.is-binding-summary :is(.trs-customer-summary, .trs-binding-deal-panel) > header { min-height: 40px; }
+.trs-binding-workspace .trs-customer-summary,
+.trs-binding-workspace .trs-summary-panels,
+.trs-binding-workspace .trs-split-details { margin: 0; }
+ .trs-binding-workspace .trs-customer-deal-editor,
+.trs-binding-workspace .trs-deal-actions.is-editing {
+  width: 100%;
+  max-width: 480px;
+  box-sizing: border-box;
+}
+.trs-binding-workspace :is(.trs-customer-deal-editor-head, .trs-customer-deal-editor-row) {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px;
+}
+.trs-binding-workspace .trs-summary-panels { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.trs-binding-workspace .trs-customer-summary > div { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.trs-binding-workspace .trs-customer-summary dd { overflow-wrap: anywhere; white-space: normal; }
+
+.trs-binding-workspace .trs-customer-summary dl:last-child dd { font-weight: 600; }
+.trs-binding-account { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.trs-binding-account > span { color: var(--el-text-color-secondary); }
+.trs-binding-account .el-select { width: 240px; min-width: 0; }
+.trs-binding-deal-panel > header { gap: 8px; }
+.trs-binding-deal-panel .trs-binding-add-record {
+  --el-button-bg-color: #2b2f35;
+  --el-button-border-color: #4a4f58;
+  --el-button-text-color: #c8ced7;
+  --el-button-hover-bg-color: #353026;
+  --el-button-hover-border-color: #bb984a;
+  --el-button-hover-text-color: #e1c36f;
+  --el-button-disabled-bg-color: #25282c;
+  --el-button-disabled-border-color: #363a40;
+  --el-button-disabled-text-color: #6a717b;
+}
+.trs-binding-deal-panel > header h3 { min-width: 0; }
+.trs-binding-record-count { margin-inline-start: 4px; color: var(--el-text-color-secondary); font-weight: 400; white-space: nowrap; }
+.trs-binding-edit-price { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.trs-binding-edit-price:hover { color: var(--el-color-primary); }
+.trs-binding-workspace .trs-split-details { grid-column: 1 / -1; min-height: 180px; }
+.trs-binding-workspace .trs-split-details > header { flex-wrap: wrap; padding-block: 6px; }
+.trs-binding-progress { justify-content: flex-end; margin-inline-start: auto; flex-wrap: wrap; }
+.trs-binding-progress .el-progress { width: 64px; }
+@container (max-width: 900px) {
+  .trs-binding-workspace .trs-customer-summary > div { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 590px) {
+  .trs-binding-workspace .trs-customer-summary > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 590px) {
+  .trs-binding-workspace .trs-my-orders-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(120px, 25%) minmax(0, 1fr);
+  }
+}
+
+/* 待绑定工作区按客户信息和成交录入并排组织，窄空间自动改为上下排列。 */
+.trs-workbench-summary.is-binding-summary {
+  display: grid;
+  grid-template-columns: minmax(240px, 2fr) minmax(320px, 3fr);
+  align-items: stretch;
+}
+.is-binding-summary .trs-customer-summary {
+  border-block-end: 0;
+  border-inline-end: 1px solid var(--el-border-color-lighter);
+}
+.trs-binding-workspace .trs-customer-summary > div {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.trs-binding-workspace .trs-customer-framework { grid-column: 1 / -1; }
+.trs-binding-workspace .trs-customer-deal-editor,
+.trs-binding-workspace .trs-deal-actions.is-editing { max-width: none; }
+.trs-instrument-overview {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.5fr) 150px;
+  gap: 8px 16px;
+  align-items: center;
+}
+.trs-instrument-identity { align-content: center; }
+.trs-instrument-metrics { margin-top: 0; gap: 14px; }
+@container (max-width: 750px) {
+  .trs-workbench-summary.is-binding-summary { grid-template-columns: minmax(0, 1fr); }
+  .is-binding-summary .trs-customer-summary {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--el-border-color-lighter);
+  }
+}
+
+.trs-order-index-list .trs-binding-order-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.trs-order-index-list .trs-binding-order-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trs-binding-order-code { color: var(--el-text-color-secondary); font-size: 11px; white-space: nowrap; }
+.trs-binding-order-customer { color: var(--el-text-color-regular); font-size: 11px; }
+.trs-instrument-overview {
+  grid-template-columns: minmax(200px, 260px) minmax(0, 340px);
+  gap: 12px;
+  align-items: center;
+  justify-content: start;
+}
+.trs-instrument-identity { display: grid; gap: 6px; min-width: 0; }
+.trs-instrument-name, .trs-instrument-order { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.trs-instrument-order { margin: 0; }
+.trs-instrument-metrics { justify-content: flex-start; gap: 40px; margin: 0; }
+.trs-binding-workspace .trs-customer-summary > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 10px 12px 12px; min-height: 0; }
+.trs-binding-workspace .trs-customer-summary dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.trs-binding-workspace .trs-customer-summary dt, .trs-binding-workspace .trs-customer-summary dd { margin: 0; }
+.trs-binding-workspace .trs-customer-framework { grid-column: auto; }
+@container (max-width: 900px) {
+  .trs-instrument-overview { grid-template-columns: minmax(160px, 1fr) minmax(200px, 1fr); }
+}
+@container (max-width: 590px) {
+  .trs-instrument-overview { grid-template-columns: minmax(0, 1fr); }
+}
+
+.trs-order-index-list > .trs-binding-order-card { gap: 8px; padding: 10px; min-height: 0; }
+.trs-binding-order-customer { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.trs-binding-order-customer > span { flex: none; color: var(--el-text-color-secondary); }
+.trs-order-index-list .trs-binding-order-customer > b {
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  font-size: 11px;
+  font-weight: 400;
+}
+.trs-binding-account .el-select { flex: 0 1 200px; width: 200px; max-width: 100%; }
+.trs-binding-workspace .trs-customer-summary > div {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.trs-binding-workspace .trs-customer-summary dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+.trs-binding-workspace .trs-customer-framework { grid-column: 1 / -1; }
+.trs-binding-workspace .trs-customer-asset dd { font-weight: 600; }
+
+/* 明细表铺满卡片，首列内容与标题保持同一左边距。 */
+.trs-binding-workspace .trs-split-details > :deep(.instruction-detail-table) {
+  margin-inline-start: 0;
+  inline-size: 100%;
+}
+.trs-binding-workspace .trs-split-details > :deep(.instruction-detail-table .el-table__cell.is-left:first-child > .cell) {
+  padding-inline-start: 12px;
+}
+</style>
+
+<style>
+.binding-account-popper .el-select-dropdown__item { font-size: 12px; }
+</style>

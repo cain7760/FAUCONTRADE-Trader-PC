@@ -14,6 +14,13 @@ const legacyLabels = new Map([
 ])
 
 export function instructionStatusLabel(row) {
+  if (row.status === '交易取消') return row.status
   const value = row.instructionStatusCode ?? row.instructionStatus ?? row.status
   return labelsByCode.get(String(value)) || (labels.has(value) ? value : legacyLabels.get(value)) || '--'
+}
+
+export function canRecordInstructionDeal(row) {
+  if (!row) return false
+  const status = instructionStatusLabel(row)
+  return !['--', '废单', '撤单', '交易取消'].includes(status)
 }

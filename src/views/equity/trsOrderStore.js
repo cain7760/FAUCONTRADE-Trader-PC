@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { accounts, positions } from './fixtures'
 
 export const poolOrders = ref([
@@ -17,8 +17,64 @@ export const poolOrders = ref([
   { id: 'pool-013', customer: 'Owen_271860', customerCode: 'CUS-002905', account: 'TRS_T1 - 自营二号', tradeType: '改单', standard: '标准', underlying: '深华发 A', direction: '卖出', attribute: '平仓', price: '13.70', quantity: '40 万', amount: '4,000,000.00 CNY', submittedAt: '2026-09-22 10:46:22', orderNo: 'HT202609220012', status: 'processing', handler: 'Kevin Zhang', processedAt: '2026-09-22 10:49:08' },
 ])
 
+export const demoHtOrders = ref(null)
+export const instructionBindingOrders = ref([])
+export const demoHtExceptionOrders = ref([])
 export const claimedHtOrders = ref([])
 export const placedTrsOrders = ref([])
+export const releasedHtDeals = ref([])
+
+let bindingDealSequence = 0
+export function issueBindingDealNo(order) {
+  const prefix = `CJ${String(order.orderNo || order.id).replace(/\D/g, '').slice(-8)}`
+  const issued = new Set([
+    ...[demoHtOrders, claimedHtOrders, instructionBindingOrders, demoHtExceptionOrders]
+      .flatMap(source => (source.value || []).flatMap(item => (item.dealRecords || []).map(deal => deal.dealNo))),
+    ...releasedHtDeals.value.map(deal => deal.dealNo),
+  ])
+  let dealNo
+  do {
+    dealNo = `${prefix}-${String(++bindingDealSequence).padStart(3, '0')}`
+  } while (issued.has(dealNo))
+  return dealNo
+}
+
+export function releaseHtDeal(order, deal) {
+  releasedHtDeals.value.push({
+    sourceOrderId: order.id,
+    systemOrderId: deal.systemOrderId,
+    dealNo: deal.dealNo,
+    price: deal.price,
+    quantity: deal.quantity,
+    code: order.code,
+    underlying: order.underlying,
+    direction: order.direction,
+    account: order.account,
+  })
+}
+
+export function consumeReleasedHtDeals(order, records, matchOrder = false) {
+  if (!releasedHtDeals.value.some(deal => deal.sourceOrderId === order.id)) return
+  const addedQuantities = new Map()
+  const keyFor = deal => matchOrder ? order.id : deal.dealNo
+  for (const deal of order.dealRecords || []) {
+    const key = keyFor(deal)
+    addedQuantities.set(key, (addedQuantities.get(key) || 0) - deal.quantity)
+  }
+  for (const deal of records) {
+    const key = keyFor(deal)
+    addedQuantities.set(key, (addedQuantities.get(key) || 0) + deal.quantity)
+  }
+  releasedHtDeals.value = releasedHtDeals.value.flatMap(deal => {
+    const key = keyFor(deal)
+    const added = addedQuantities.get(key) || 0
+    if (deal.sourceOrderId !== order.id || added <= 0) return [deal]
+    const consumed = Math.min(deal.quantity, added)
+    addedQuantities.set(key, added - consumed)
+    const remaining = Number((deal.quantity - consumed).toFixed(8))
+    return remaining > 0 ? [{ ...deal, quantity: remaining }] : []
+  })
+}
 
 export function recordPlacedTrsOrder(payload) {
   if (!payload?.sourceOrderId || !payload.order?.id) return
@@ -30,6 +86,8 @@ export const traderHtOrders = ref([
   ...poolOrders.value.filter(order => order.status !== 'pending').map(order => ({ ...order, id: `trader-${order.id}` })),
 ])
 
+export const processingHtOrderCount = computed(() => traderHtOrders.value.filter(order => order.status === 'processing').length)
+
 poolOrders.value = poolOrders.value.filter(order => order.status === 'pending')
 
 const claimedCustomerNames = ['Kevin_292933', 'Olivia_102484', 'Ethan_843701']
@@ -40,6 +98,42 @@ function formatAmount(value) {
 
 function formatQuantity(value) {
   return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 股`
+}
+
+export function queueInstructionBinding(order, customerCode) {
+  const id = `instruction-binding-${order.id}`
+  if (instructionBindingOrders.value.some(item => item.id === id)) return false
+  const account = accounts.find(item => item.id === order.account)
+  const accountLabel = account ? `${account.id} - ${account.name}` : order.account
+  const demoCustomer = order.demoAllocationCustomer?.customerCode === customerCode ? order.demoAllocationCustomer : null
+  const customer = [...(demoHtOrders.value ?? []), ...claimedHtOrders.value, ...poolOrders.value]
+    .find(item => customerCode && item.customerCode === customerCode) || demoCustomer
+  const isAmount = order.inputAmount != null
+  instructionBindingOrders.value.unshift({
+    id, sourceOrderId: order.id, status: 'dealAllocationPending', isInstructionBinding: true,
+    customer: customer?.customer || '--', customerCode,
+    customerFramework: customer?.customerFramework, assets: customer?.assets, available: customer?.available,
+    account: accountLabel, tradeType: '新单', standard: order.isManual ? '非标' : '标准',
+    underlying: order.name, code: `${order.code}.${order.market || 'SZ'}`, orderNo: order.orderNo, submittedAt: order.orderTime,
+    direction: order.side === 'sell' ? '卖出' : '买入', attribute: order.openClose === '平' ? '平仓' : '开仓',
+    price: order.price == null ? '--' : Number(order.price).toFixed(2),
+    quantity: formatQuantity(order.quantity), quantityValue: order.quantity,
+    amount: formatAmount(order.inputAmount ?? order.estimate), amountValue: order.inputAmount ?? order.estimate,
+    orderValueMode: isAmount ? 'amount' : 'quantity', remark: order.orderRemark || '由指令录入 0 股转入待绑定成交。',
+    dealRecords: [], history: [],
+    get systemOrders() {
+      const quantity = Number(order.filledQuantity || 0)
+      if (quantity <= 0 || order.filledPrice == null) return []
+      return [{
+        id: `${order.id}-source-fill`, counterparty: order.brokerAccountLabel, executionChannel: order.executionChannel,
+        account: accountLabel, orderType: order.type, price: order.price ?? order.filledPrice,
+        quantity: order.quantity, filledQuantity: quantity, inputAmount: order.inputAmount, orderValueMode: isAmount ? 'amount' : 'quantity',
+        side: order.side, strategy: order.algorithm, orderStatus: '已成交',
+        deal: { nominalPrincipal: formatAmount(quantity * order.filledPrice), counterpartyQuantity: formatQuantity(quantity) },
+      }]
+    },
+  })
+  return true
 }
 
 // The equity workspace has no separate client selector, so manual orders are attributed
@@ -56,8 +150,10 @@ export function addManualEquityOrderToPool(order) {
   const poolOrder = {
     id: `equity-manual-${order.id}`,
     sourceOrderId: order.id,
+    executionChannel: order.executionChannel,
     customer: 'Kevin_292933',
     customerCode: 'CUS-001024',
+    customerFramework: order.frameworkName,
     account: account ? `${account.id} - ${account.name}` : (order.account || '--'),
     tradeType: '新单',
     underlying: order.name,

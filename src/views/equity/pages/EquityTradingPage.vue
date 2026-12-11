@@ -17,9 +17,41 @@ import PositionsTable from '../components/PositionsTable.vue'
 import OrdersTable from '../components/OrdersTable.vue'
 import TradesTable from '../components/TradesTable.vue'
 import InstructionTable from '../components/InstructionTable.vue'
+import InstructionCustomerDealDialog from '../components/InstructionCustomerDealDialog.vue'
+import { canRecordInstructionDeal } from '../instructionStatus.js'
+import { queueInstructionBinding } from '../trsOrderStore.js'
 const instructionDetailHeight = ref(null)
 const { tradingTimeMode, setTradingTimeMode } = inject(tradingContextKey)
-const { assetUrl, variant, systemRunning, allAccountsValue, workspace, selectedAccountIds, globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey, ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder, cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark, historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating, start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol, effectiveAccountIds, filteredGlobalAccounts, instruments, selected, allRows, assetSummaryMetrics, orders, trades, positionRowsForAccounts, ordersForAccounts, tradesForAccounts, floatStyle, resetTicketLayout, toggleSystemStatus, accountLabel, marketLabel, toggleAssetsVisible, updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder, cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction, openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel } = inject(tradingContextKey)
+const { assetUrl, variant, systemRunning, allAccountsValue, workspace, selectedAccountIds, globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey, ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder, cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark, historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating, start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol, effectiveAccountIds, filteredGlobalAccounts, fillProgressValue, instruments, selected, allRows, assetSummaryMetrics, orders, trades, positionRowsForAccounts, ordersForAccounts, tradesForAccounts, floatStyle, resetTicketLayout, toggleSystemStatus, accountLabel, marketLabel, toggleAssetsVisible, updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder, cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction, openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel } = inject(tradingContextKey)
+
+const recordingInstructionId = ref(null)
+const recordingInstruction = computed(() => demoOrders.value.find(order => order.id === recordingInstructionId.value))
+function openInstructionDeal(row) {
+  if (!canRecordInstructionDeal(row)) return
+  recordingInstructionId.value = row.id
+}
+function closeInstructionDeal() { recordingInstructionId.value = null }
+function saveInstructionDeals(records) {
+  const order = recordingInstruction.value
+  if (!canRecordInstructionDeal(order)) {
+    ElMessage.warning('该指令当前无法录入客户成交。')
+    return
+  }
+  order.customerDealRecords = records
+  closeInstructionDeal()
+  ElMessage.success('客户成交已保存')
+}
+function queueRecordingInstruction(customerCode) {
+  const order = recordingInstruction.value
+  if (!canRecordInstructionDeal(order)) {
+    ElMessage.warning('该指令当前无法录入客户成交。')
+    return
+  }
+  const added = queueInstructionBinding(order, customerCode)
+  closeInstructionDeal()
+  if (added) ElMessage.success('订单已加入交易员中心的待绑定成交')
+  else ElMessage.info('该订单已有成交绑定记录')
+}
 
 const tabIds = ['positions', 'instructions', 'orders', 'trades']
 const tabLabels = { positions: '所有持仓', instructions: '所有指令', orders: '所有订单', trades: '所有成交' }
@@ -35,6 +67,52 @@ const tabCounts = computed(() => ({
   orders: detachedTabs.orders ? ordersForAccounts(detachedAccountIds('orders')).length : orders.value.length,
   trades: detachedTabs.trades ? tradesForAccounts(detachedAccountIds('trades')).length : trades.value.length,
 }))
+const dockedTabIds = computed(() => tabIds.filter(id => !detachedTabs[id]))
+const tabBar = ref(null)
+const tabMeasure = ref(null)
+const visibleTabIds = ref(tabIds)
+const overflowTabIds = computed(() => dockedTabIds.value.filter(id => !visibleTabIds.value.includes(id)))
+let tabBarObserver
+
+function fitWorkspaceTabs() {
+  const bar = tabBar.value
+  if (!bar || !tabMeasure.value) return
+  const style = getComputedStyle(bar)
+  const gap = parseFloat(style.columnGap) || 0
+  const fixed = [...bar.children].filter(element => element.matches('.global-account-filter, .workspace-restore-ticket'))
+  const fixedWidth = fixed.reduce((total, element) => total + element.getBoundingClientRect().width + gap, 0)
+  const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - fixedWidth
+  const measured = [...tabMeasure.value.children]
+  const widths = new Map(measured.map(element => [element.dataset.tabId, element.getBoundingClientRect().width]))
+  const ids = dockedTabIds.value
+  const fullWidth = ids.reduce((total, id) => total + widths.get(id), 0) + gap * Math.max(0, ids.length - 1)
+  if (fullWidth <= available) {
+    visibleTabIds.value = ids
+    return
+  }
+
+  const retained = new Set(ids.filter(id => id === tab.value))
+  let remaining = available - widths.get('more') - (retained.size ? widths.get(tab.value) + gap : 0)
+  for (const id of ids) {
+    if (retained.has(id)) continue
+    const width = widths.get(id) + gap
+    if (width > remaining) break
+    retained.add(id)
+    remaining -= width
+  }
+  visibleTabIds.value = ids.filter(id => retained.has(id))
+}
+
+watch([tabBar, tabMeasure], ([bar, measure]) => {
+  tabBarObserver?.disconnect()
+  if (!bar || !measure) return
+  tabBarObserver = new ResizeObserver(fitWorkspaceTabs)
+  tabBarObserver.observe(bar)
+  tabBarObserver.observe(measure)
+  fitWorkspaceTabs()
+}, { flush: 'post' })
+watch([dockedTabIds, tabCounts, tab, collapsed], fitWorkspaceTabs, { flush: 'post' })
+
 const tabDragPreview = ref(null)
 const restoreDropTarget = ref(null)
 let topWindowLevel = 60
@@ -226,15 +304,42 @@ watch(tab, (id, previous) => {
     tab.value = previous && !detachedTabs[previous] ? previous : firstDockedTab()
   }
 })
-onBeforeUnmount(() => stopPointerTracking?.())
+onBeforeUnmount(() => {
+  tabBarObserver?.disconnect()
+  stopPointerTracking?.()
+})
 </script>
 
 <template>
     <div ref="workspace" class="variants-workspace" :class="[`dock-${dock}`,{'ticket-collapsed':collapsed,'is-dragging':dragging}]">
       <section class="positions-pane workspace-panel">
-        <header class="positions-tabs" :class="{ 'is-restore-target': restoreDropTarget }"><button v-if="!detachedTabs.positions" :class="{active:tab==='positions'}" title="拖出标签可悬浮，双击可悬浮" @pointerdown="beginTabDrag('positions', $event)" @dblclick="detachTab('positions', $event.clientX, $event.clientY)" @click="selectTab('positions')">所有持仓<span>({{ tabCounts.positions }})</span></button><button v-if="!detachedTabs.instructions" :class="{active:tab==='instructions'}" title="拖出标签可悬浮，双击可悬浮" @pointerdown="beginTabDrag('instructions', $event)" @dblclick="detachTab('instructions', $event.clientX, $event.clientY)" @click="selectTab('instructions')">所有指令<span>({{ tabCounts.instructions }})</span></button><button v-if="!detachedTabs.orders" :class="{active:tab==='orders'}" title="拖出标签可悬浮，双击可悬浮" @pointerdown="beginTabDrag('orders', $event)" @dblclick="detachTab('orders', $event.clientX, $event.clientY)" @click="selectTab('orders')">所有订单<span>({{ tabCounts.orders }})</span></button><button v-if="!detachedTabs.trades" :class="{active:tab==='trades'}" title="拖出标签可悬浮，双击可悬浮" @pointerdown="beginTabDrag('trades', $event)" @dblclick="detachTab('trades', $event.clientX, $event.clientY)" @click="selectTab('trades')">所有成交<span>({{ tabCounts.trades }})</span></button><el-select v-model="selectedAccountIds" class="global-account-filter" multiple collapse-tags :max-collapse-tags="1" placeholder="下单账户" aria-label="全局下单账户筛选" popper-class="variant-popper global-account-popper" :offset="2" @visible-change="handleGlobalAccountVisible" @change="updateGlobalAccountSelection"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="globalAccountSearch" :prefix-icon="Search" placeholder="搜索下单账户" clearable /></div></template><el-option label="全部账户" :value="allAccountsValue" /><el-option v-for="option in filteredGlobalAccounts" :key="option.id" :label="accountLabel(option.id)" :value="option.id" /></el-select><button v-if="collapsed" class="workspace-restore-ticket" @click="collapsed=false"><img class="restore-panel-icon" :src="assetUrl('panel-expand.svg')" alt=""><span class="restore-panel-label">展开下单面板</span></button><span v-if="restoreDropTarget" class="tab-restore-cue">松开还原{{ tabLabels[restoreDropTarget] }}</span></header>
+        <header ref="tabBar" class="positions-tabs workspace-trading-tabs" :class="{ 'is-restore-target': restoreDropTarget }">
+          <template v-for="id in visibleTabIds" :key="id">
+            <button v-if="!detachedTabs[id]" type="button" class="workspace-tab-button" :class="{ active: tab === id }" :aria-pressed="tab === id"
+              :title="tabIds.includes(id) ? '拖出标签可悬浮，双击可悬浮' : undefined"
+              @pointerdown="tabIds.includes(id) && beginTabDrag(id, $event)"
+              @dblclick="tabIds.includes(id) && detachTab(id, $event.clientX, $event.clientY)"
+              @click="selectTab(id)">{{ tabLabels[id] }}<span v-if="tabCounts[id] != null">({{ tabCounts[id] }})</span></button>
+          </template>
+          <el-dropdown v-if="overflowTabIds.length" class="workspace-tabs-overflow" trigger="click" popper-class="variant-popper variant-nav-popper workspace-tabs-popper" @command="selectTab">
+            <button type="button" class="workspace-tabs-more" aria-label="更多交易页签">更多<el-icon><ArrowDownBold /></el-icon></button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="id in overflowTabIds" :key="id" :command="id">
+                  {{ tabLabels[id] }}<span v-if="tabCounts[id] != null">（{{ tabCounts[id] }}）</span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <div ref="tabMeasure" class="workspace-tab-measure" aria-hidden="true" inert>
+            <button v-for="id in dockedTabIds" :key="id" :data-tab-id="id" class="workspace-tab-button" type="button">
+              {{ tabLabels[id] }}<span v-if="tabCounts[id] != null">({{ tabCounts[id] }})</span>
+            </button>
+            <button data-tab-id="more" type="button" class="workspace-tabs-more">更多<el-icon><ArrowDownBold /></el-icon></button>
+          </div>
+          <el-select v-model="selectedAccountIds" class="global-account-filter" multiple collapse-tags :max-collapse-tags="1" placeholder="下单账户" aria-label="全局下单账户筛选" popper-class="variant-popper global-account-popper" :offset="2" @visible-change="handleGlobalAccountVisible" @change="updateGlobalAccountSelection"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="globalAccountSearch" :prefix-icon="Search" placeholder="搜索下单账户" clearable /></div></template><el-option label="全部账户" :value="allAccountsValue" /><el-option v-for="option in filteredGlobalAccounts" :key="option.id" :label="accountLabel(option.id)" :value="option.id" /></el-select><button v-if="collapsed && tab !== 'pendingBinding'" class="workspace-restore-ticket" @click="collapsed=false"><img class="restore-panel-icon" :src="assetUrl('panel-expand.svg')" alt=""><span class="restore-panel-label">展开下单面板</span></button><span v-if="restoreDropTarget" class="tab-restore-cue">松开还原{{ tabLabels[restoreDropTarget] }}</span></header>
         <template v-if="tab==='instructions'">
-          <InstructionTable :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="accountInstructions" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @bulk-cancel="openBulkCancel" />
+          <InstructionTable :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="accountInstructions" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @bulk-cancel="openBulkCancel" />
         </template>
         <PositionsTable v-else-if="tab==='positions'" />
         <OrdersTable v-else-if="tab==='orders'" />
@@ -262,7 +367,7 @@ onBeforeUnmount(() => stopPointerTracking?.())
       <div v-if="dragging" class="dock-targets"><div class="dock-target target-left">停靠左侧</div><div class="dock-target target-right">停靠右侧</div><div class="dock-target target-bottom">停靠底部</div><span class="float-instruction">拖至边缘停靠 · 放在中间悬浮</span></div>
       <section v-for="id in tabIds.filter(item => detachedTabs[item])" :key="id" class="positions-pane workspace-panel detached-tab-window" :class="{ 'is-maximized': detachedTabs[id].maximized }" :style="detachedWindowStyle(id)" @pointerdown="bringTabForward(id)">
         <header class="detached-tab-header" @pointerdown="beginWindowDrag(id, $event)"><strong>{{ tabLabels[id] }}<span class="detached-tab-count">({{ tabCounts[id] }})</span></strong><el-select v-model="detachedTabs[id].accountIds" class="global-account-filter detached-account-filter" multiple collapse-tags :max-collapse-tags="1" placeholder="下单账户" :aria-label="`${tabLabels[id]}下单账户筛选`" popper-class="variant-popper global-account-popper" :offset="2" @pointerdown.stop @visible-change="visible => { if (!visible) detachedTabs[id].accountSearch = '' }" @change="ids => updateDetachedAccountSelection(id, ids)"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="detachedTabs[id].accountSearch" :prefix-icon="Search" placeholder="搜索下单账户" clearable /></div></template><el-option label="全部账户" :value="allAccountsValue" /><el-option v-for="option in filteredDetachedAccounts(id)" :key="option.id" :label="accountLabel(option.id)" :value="option.id" /></el-select><div class="detached-window-actions"><button type="button" :aria-label="`${detachedTabs[id].maximized ? '还原' : '最大化'}${tabLabels[id]}窗口`" :title="detachedTabs[id].maximized ? '还原窗口' : '最大化窗口'" @pointerdown.stop @click="toggleWindowMaximize(id)"><svg v-if="detachedTabs[id].maximized" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5 4V2.5h8.5V11H12M2.5 5H11v8.5H2.5z" /></svg><svg v-else viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" /></svg></button><button type="button" class="detached-window-close" :aria-label="`关闭${tabLabels[id]}窗口并还原标签`" title="关闭窗口并还原标签" @pointerdown.stop @click="restoreTab(id)"><el-icon><Close /></el-icon></button></div></header>
-        <InstructionTable v-if="id==='instructions'" :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="demoOrders.filter(order => detachedAccountIds(id).includes(order.account))" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @bulk-cancel="openBulkCancel" />
+        <InstructionTable v-if="id==='instructions'" :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="demoOrders.filter(order => detachedAccountIds(id).includes(order.account))" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @bulk-cancel="openBulkCancel" />
         <PositionsTable v-else-if="id==='positions'" :account-ids="detachedAccountIds(id)" />
         <OrdersTable v-else-if="id==='orders'" :account-ids="detachedAccountIds(id)" />
         <TradesTable v-else :account-ids="detachedAccountIds(id)" />
@@ -274,6 +379,16 @@ onBeforeUnmount(() => stopPointerTracking?.())
     <ClosePositionDialog v-model="closePositionVisible" :position="closingPosition" :account="closingAccount" :broker-accounts="brokerAccounts" :paused="!systemRunning" @submit="acceptClosePosition" />
     <ChaseOrderDialog :paused="!systemRunning" v-model="chaseOrderVisible" :position="chasingPosition" :order="chasingOrder" :account="chasingAccount" :broker-accounts="brokerAccounts" @submit="acceptChaseOrder" />
     <AmendOrderDialog v-model="amendOrderVisible" :order="amendingOrder" :symbol="amendingSymbol" :account="amendingAccount" :broker-accounts="brokerAccounts" @submit="acceptAmendOrder" />
+    <InstructionCustomerDealDialog
+      v-if="recordingInstruction"
+      :key="recordingInstruction.id"
+      :order="recordingInstruction"
+      :fill-progress="fillProgressValue(recordingInstruction)"
+      :account-label="accountLabel(recordingInstruction.account)"
+      @close="closeInstructionDeal"
+      @save="saveInstructionDeals"
+      @queue-binding="queueRecordingInstruction"
+    />
     <OrderHistoryDialog v-model="historyVisible" :record="historyRecord" />
     <BaseDialog v-model="convertManualVisible" width="680px" align-center append-to-body class="variant-confirm convert-manual-dialog" title="转为手工单" :close-on-press-escape="false">
       <template v-if="convertingManualOrder">
@@ -329,6 +444,54 @@ onBeforeUnmount(() => stopPointerTracking?.())
 <style>
 .variants-app .order-cancel-dialog .order-cancel-details>div{grid-template-columns:112px minmax(0,1fr)}
 .variants-app .positions-tabs>button{touch-action:none;user-select:none}
+.variants-app .positions-pane > .positions-tabs,
+.variants-app .workspace-trading-tabs { gap: 24px; }
+.variants-app .workspace-trading-tabs {
+  position: relative;
+  flex-wrap: nowrap;
+}
+.variants-app .workspace-trading-tabs .workspace-tab-button,
+.variants-app .workspace-trading-tabs .workspace-tabs-overflow {
+  flex: none;
+}
+.variants-app .workspace-tab-measure {
+  position: absolute;
+  display: flex;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+.variants-app .workspace-trading-tabs .workspace-tab-button,
+.variants-app .workspace-trading-tabs .workspace-tabs-more {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.variants-app .workspace-trading-tabs .workspace-tabs-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #9ca3ae;
+  cursor: pointer;
+}
+.variants-app .workspace-trading-tabs .workspace-tabs-more,
+.workspace-tabs-popper .el-dropdown-menu__item {
+  font-size: 12px;
+}
+.variants-app .workspace-trading-tabs .workspace-tabs-more .el-icon {
+  font-size: 10px;
+}
+@media (max-width: 1250px) {
+  .variants-app .positions-tabs.workspace-trading-tabs {
+    gap: clamp(4px, 1vw, 12px);
+  }
+  .variants-app .positions-pane > .positions-tabs.workspace-trading-tabs > .global-account-filter {
+    width: clamp(70px, 26%, 142px);
+    flex-basis: clamp(70px, 26%, 142px);
+  }
+}
 .variants-app .positions-tabs.is-restore-target{position:relative;box-shadow:inset 0 0 0 1px #bb984a}
 .variants-app .tab-restore-cue{position:absolute;top:50%;left:12px;z-index:1;transform:translateY(-50%);padding:4px 8px;border-radius:2px;background:#302c24;color:#e1c36f;pointer-events:none}
 .variants-app .detached-empty{flex:1;display:grid;place-items:center;color:#818995;font-size:12px}

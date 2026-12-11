@@ -9,31 +9,8 @@
 }
 
 /* TRS 复用权益交易的筛选、工具栏及表格节奏；不再维护页面私有变体。 */
-.trs-pool-filter {
-  align-items: end;
-  border-bottom: 0;
-}
-
-.trs-pool-filter .trading-filter-field {
-  display: grid;
-  grid-template-columns: none;
-  align-items: stretch;
-  gap: 5px;
-}
-
-/* Keep inputs and selects aligned in both the default and expanded filter rows. */
-.trs-pool-filter .trading-filter-field > .el-input,
-.trs-pool-filter .trading-filter-field > .el-select {
-  height: 28px !important;
-}
-
-.trs-pool-filter .trading-filter-field .el-input__wrapper,
-.trs-pool-filter .trading-filter-field .el-select__wrapper {
-  box-sizing: border-box;
-  height: 28px !important;
-  min-height: 28px !important;
-  padding-top: 0;
-  padding-bottom: 0;
+.trs-order-pool .trs-pool-filter {
+  background: var(--el-bg-color);
 }
 
 .trs-pool-toolbar {
@@ -67,23 +44,6 @@
 .trs-pool-export .el-icon { font-size: 14px; }
 .trs-pool-export .export-icon { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
-.trs-pool-trading-table {
-  height: 100%;
-}
-
-.trs-pool-trading-table.el-table {
-  font-size: 11px;
-}
-
-.trs-pool-trading-table.el-table .cell {
-  padding: 0 6px;
-}
-
-.trs-pool-trading-table.el-table th .cell {
-  overflow: visible;
-  text-overflow: clip;
-}
-
 .trs-my-orders-entry.el-button--primary,
 .trs-pool-actions .el-button--primary {
   --el-button-text-color: #fff;
@@ -112,33 +72,18 @@
   font-size: 11px;
 }
 
-.trs-pool-row-actions .el-button--primary.is-link {
-  color: #bb984a;
-}
-
-.trs-pool-row-actions .el-button--primary.is-link:hover {
-  color: #dfc890;
-}
-
-.trs-pool-trading-table .trs-pool-operation-column .cell {
+.trs-pool-order-actions {
   display: flex;
-  justify-content: center;
-  padding: 0 6px;
-  transform: none;
+  align-items: center;
+  gap: 6px;
 }
 
-.trs-pool-row-actions {
-  justify-content: center;
-  gap: 11px;
-  white-space: nowrap;
-}
+.trs-pool-order-actions .el-button + .el-button { margin-inline-start: 0; }
 
-.trs-pool-row-actions .el-button {
-  min-width: 0;
-  min-height: 22px;
-  margin-left: 0 !important;
-  padding: 0 !important;
-  font-size: 12px !important;
+.trs-pool-trading-table .order-type-tag.is-nonstandard {
+  border-color: #45626b;
+  background: #24424b;
+  color: #8fd2db;
 }
 
 .trs-pool-detail {
@@ -525,6 +470,7 @@
 .trs-deal-actions {
   display: flex;
   justify-content: center;
+  gap: 8px;
   margin-top: auto;
   padding: 0 12px 12px;
 }
@@ -543,6 +489,20 @@
 .trs-deal-actions button:hover {
   border-color: #665638;
   color: #dfc890;
+}
+
+.trs-deal-actions .trs-deal-cancel:not(:disabled) {
+  border-color: #80515a;
+  color: #e6a6af;
+}
+
+.trs-deal-actions .trs-deal-cancel:not(:disabled):hover {
+  background: #493038;
+}
+
+.trs-deal-cancel-records.el-radio-group {
+  display: grid;
+  gap: 4px;
 }
 
 .trs-deal-actions button.is-unavailable,
@@ -984,6 +944,7 @@
 
 .trs-inline-split .trs-split-table col.is-counterparty { width: 15%; }
 .trs-inline-split .trs-split-table col.is-algorithm { width: 10%; }
+.trs-inline-split .trs-split-table col.is-execution-channel { width: 120px; }
 .trs-inline-split .trs-split-table col.is-account { width: 22%; }
 .trs-inline-split .trs-split-table col.is-order-type { width: 15%; }
 .trs-inline-split .trs-split-table col.is-price { width: 13%; }
@@ -1522,6 +1483,57 @@
   color: #f0f2f5;
 }
 
+.trs-binding-workspace .trs-order-index-list {
+  gap: 4px;
+  padding: 4px;
+}
+
+.trs-order-index-list > .trs-binding-order-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: none;
+  align-content: start;
+  row-gap: 4px;
+  padding: 8px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--el-fill-color);
+}
+
+.trs-order-index-list .trs-binding-order-title b {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.trs-binding-order-details {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.trs-binding-order-code { flex: none; }
+
+.trs-binding-order-customer,
+.trs-binding-order-number {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trs-binding-order-number {
+  color: var(--el-text-color-regular);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.trs-order-index-list > .trs-binding-order-card .pending-source-label {
+  grid-area: auto;
+  justify-self: start;
+}
+
 /* Workbench cards use one shared 8px gutter and 8px separation. */
 .trs-customer-summary {
   margin: 8px 8px 0;
@@ -1546,7 +1558,7 @@
 .trader-center-layout .el-input-number .el-input__inner,
 .trader-center-layout .trs-split-validation strong,
 .trader-center-layout .asset-number {
-  font-family:var(--ft-font-numeric);
+  font-family: var(--ft-font-numeric);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1824,6 +1836,11 @@
   background: #202226;
 }
 
+.trs-my-orders[aria-label="异常待处理订单"] .trs-split-details,
+.trs-split-details.has-editable-orders {
+  min-height: 136px;
+}
+
 .trs-split-details > header {
   display: flex;
   align-items: center;
@@ -1858,7 +1875,7 @@
 
 .trs-split-details > header strong {
   color: #cbd2dc;
-  font-family:var(--ft-font-numeric);
+  font-family: var(--ft-font-numeric);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -1867,6 +1884,7 @@
   height: 36px;
 }
 
+.trs-split-details > .instruction-detail-table,
 .trs-split-details-table {
   flex: 1;
   min-height: 0;
@@ -2283,8 +2301,16 @@
   padding: 0 !important;
 }
 
+.trs-account-framework-popper .account-framework-menu {
+  font-size: 12px;
+}
+
 .trs-account-framework-popper .account-dropdown-search {
   padding: 8px;
+}
+
+.trs-account-framework-popper .account-dropdown-search .el-input__inner {
+  font-size: 12px;
 }
 
 .account-framework-columns {
@@ -2310,7 +2336,7 @@
   align-items: center;
   padding: 0 9px;
   color: #89929e;
-  font-size: 11px;
+  font-size: inherit;
   border-bottom: 1px solid #363a40;
 }
 
@@ -2326,7 +2352,7 @@
   border: 0;
   background: transparent;
   color: #c9ced6;
-  font-size: 11px;
+  font-size: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -2343,16 +2369,32 @@
   white-space: nowrap;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .is-framework button:is(:hover, :focus-visible) .framework-name.is-overflowing {
+    text-overflow: clip;
+  }
+
+  .is-framework button:is(:hover, :focus-visible) .framework-name.is-overflowing .framework-name-text {
+    display: inline-block;
+    animation: framework-name-reveal 2s ease-in-out forwards;
+  }
+}
+
+@keyframes framework-name-reveal {
+  0%, 15% { transform: translateX(0); }
+  100% { transform: translateX(var(--framework-name-shift)); }
+}
+
 .account-framework-column button b {
   flex: 0 0 auto;
-  font-size: 14px;
+  font-size: inherit;
   font-weight: 400;
 }
 
 .account-framework-column p {
   margin: 9px;
   color: #7f8793;
-  font-size: 11px;
+  font-size: inherit;
   text-align: center;
 }
 
@@ -2369,3 +2411,12 @@
 
 /* Read-only deal data follows the same three-field order as the editor. */
 .trs-deal-grid--compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+
+/* 12px 数值字体统一提升至 13px，保留已有大号数值及文本标签。 */
+.trader-center-layout .trs-deal-grid dd,
+.trader-center-layout .el-table td.is-right .cell,
+.trader-center-layout .trs-split-validation strong,
+.trs-split-details > header strong { font-size: 13px; font-weight:400;}
+
+:where(.trader-center-layout) .trs-numeric { font-size: 13px; font-weight:400;}
+.trader-center-layout .trs-inline-split .el-input-number .el-input__inner { font-size: 13px; font-weight:400;}

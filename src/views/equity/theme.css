@@ -10,3 +10,14 @@
   --el-tag-text-color: #d9e3ec;
   --el-tag-hover-color: #53606d;
 }
+
+/* Teleported tooltips inherit the trading theme directly from the document. */
+.el-popper.is-dark {
+  --el-popper-bg-color-dark: var(--el-bg-color-overlay);
+  color: var(--el-text-color-primary);
+  border-color: var(--el-border-color);
+}
+
+.el-popper.is-dark > .el-popper__arrow::before {
+  border-color: var(--el-border-color);
+}

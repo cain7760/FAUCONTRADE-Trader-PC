@@ -652,3 +652,13 @@ body .el-dialog__footer{display:flex;align-items:center;justify-content:center;g
 }
 
 .variants-app .positions-pane .el-table th.el-table-fixed-column--left{z-index:5}
+
+.variants-app .order-filters.compact-order-filters {
+  gap: 6px;
+  padding-inline: 8px;
+  overflow-x: auto;
+}
+@container (max-width: 290px) {
+  .variants-app .order-filters.compact-order-filters { gap: 4px; padding-inline: 6px; }
+  .variants-app .compact-order-filters > .filter-query { padding-inline: 8px; }
+}
