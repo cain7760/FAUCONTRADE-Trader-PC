@@ -4,8 +4,8 @@ import { ElMessage } from 'element-plus'
 import PasswordChangeForm from '../../components/auth/PasswordChangeForm.vue'
 import { View, Hide, User, Lock, ArrowDown } from '@element-plus/icons-vue'
 import { clearRememberedDemoAccounts, enterDemoSession, readLastRememberedDemoLogin, readRememberedDemoAccounts, readRememberedDemoCredentials, readRememberPassword } from '../../domain/auth/demoSession.js'
-import falconTrader from '../../assets/login/falcon-trader-head-simplified.png'
 import cityBackground from '../../assets/login/hong-kong-abstract-dim.png'
+import financialDistrict from '../../assets/login/financial-district.webp'
 
 const logo = `${import.meta.env.BASE_URL}original-icons/logo-faucon-trade.png`
 const form = ref(null)
@@ -80,7 +80,7 @@ async function submitLogin() {
     <img class="login-background" :src="cityBackground" alt="" aria-hidden="true" />
     <div class="login-panel">
       <div class="login-visual" aria-hidden="true">
-        <img class="login-brand-art" :src="falconTrader" alt="" width="1254" height="1254" fetchpriority="high" />
+        <img :src="financialDistrict" width="1672" height="941" alt="" fetchpriority="high" />
       </div>
       <section ref="loginAccess" class="login-access" aria-labelledby="login-title" @keydown.esc="passwordResetActive && setPasswordResetActive(false)">
         <div class="login-form-content">
@@ -209,23 +209,20 @@ async function submitLogin() {
   overflow: hidden;
   background: #1c232d;
 }
+.login-visual > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 59% center;
+}
 .login-visual::after {
   content: '';
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(to right, transparent 73%, rgb(0 0 0 / 30%)),
-    linear-gradient(180deg, rgb(42 42 42 / 32%), rgb(42 42 42 / 14%) 55%, transparent) top / 100% 36% no-repeat;
+  background: linear-gradient(0deg, rgb(8 12 18 / 96%), rgb(8 12 18 / 72%) 34%, transparent 68%);
   pointer-events: none;
-}
-.login-brand-art {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
 }
 .login-form :deep(.el-form-item) { margin-bottom: 28px; }
 .login-form :deep(.el-form-item__label),
@@ -256,13 +253,6 @@ async function submitLogin() {
   .login-panel { aspect-ratio: auto; height: 640px; }
   .login-access { padding-inline: 32px; }
   .login-logo { width: 116px; }
-  .login-brand-art {
-    top: 50%;
-    bottom: auto;
-    height: auto;
-    translate: 0 -50%;
-    mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
-  }
 }
 @media (max-width: 740px) {
   .login-page { padding: 24px 20px; }

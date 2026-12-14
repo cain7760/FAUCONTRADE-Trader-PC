@@ -1,5 +1,5 @@
 // 收益互换三张列表的字段契约。
-// `key` 为接口字段 Key。
+// `key` 为接口字段 Key；账户参数派生列没有持仓接口 Key。
 // `id` 为当前前端列配置使用的稳定标识。
 // 展示层可继续使用本地演示字段，但接入接口时必须以 key 为准。
 export const tableFormattingRules = {
@@ -21,9 +21,10 @@ export const tableFieldDefinitions = {
     { id: 'marginOccupied', label: '占用保证金', key: 'MarginValue', description: 'HoldingQty × ImFactor × CostPrice；保证金率缺失时展示 --。' },
     { id: 'marginRate', label: '保证金率', key: 'MarginRate', description: 'ImFactor × 100%；空或非法值展示 --。' },
     { id: 'totalProfit', label: '总盈亏', key: 'TotalPnL', description: '（最新价 − 持仓均价）× 持仓数量 + 按先入先出法计算的日内实现盈亏。' },
-    { id: 'dailyRealizedProfit', label: '实现盈亏', key: 'ClosedPnL', description: '当日卖出已成交按先入先出法逐批匹配持仓成本后计算；接口返回实现盈亏。' },
     { id: 'floatingProfit', label: '浮动盈亏', key: 'FloatPnL', description: '（最新价 − 持仓均价）× 持仓数量。' },
+    { id: 'dailyRealizedProfit', label: '当日实现盈亏', key: 'ClosedPnL', description: '当日平仓成交按建仓先进先出逐批匹配持仓成本，按标的交易币种展示费用前参考盈亏。' },
     { id: 'account', label: '下单账户', key: 'FundAccount', description: '展示“下单账户 - 账户名称”。' },
+    { id: 'accountType', label: '账户类型', key: null, description: 'Trader 独有；从下单账户参数读取，不属于持仓接口字段。' },
     { id: 'market', label: '市场', key: 'ExchangeType', description: 'HK/US/CN，经 exchange_type 字典展示。' },
     { id: 'currency', label: '币种', key: 'Currency', description: '由证券码表按 ExchangeType + StockCode 查询。' },
     { id: 'direction', label: '多空方向', key: 'PositionSide', description: '1=多头，2=空头；取 long_short 字典。' },

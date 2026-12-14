@@ -1,4 +1,6 @@
 <script setup>
+import ExecutionChannelField from './ExecutionChannelField.vue'
+import { executionChannelFor, executionChannelLabels } from '../executionChannel.js'
 import ExecutionTimeRange from '../../../components/trading/ExecutionTimeRange.vue'
 import ExecutionAlgorithmTabs from '../../../components/trading/ExecutionAlgorithmTabs.vue'
 import { executionDurationMinutes } from '../../../domain/orders/executionSchedule.js'
@@ -22,7 +24,10 @@ const initialAlgorithm = [props.initialOrder?.algorithm, props.ticketContext?.al
   .map(algorithmDisplay).find(value => algorithmValues.includes(value)) || defaultAlgorithmForMarket(props.symbol?.market)
 const initialExecutionType = props.initialOrder?.executionType || props.ticketContext?.executionType
 const executionType = ref(initialExecutionType === 'highTouch' ? 'highTouch' : 'lowTouch'), algorithm = ref(initialAlgorithm), algorithmPopoverVisible = ref(false), orderType = ref(normalizeOrderType(props.initialOrder?.type, props.symbol)), price = ref(props.initialOrder?.price), quantity = ref(props.initialOrder?.quantity), amount = ref(props.initialOrder?.amount), quantityMode = ref(props.initialOrder?.type === 'market' ? 'quantity' : props.initialOrder?.quantityMode || 'quantity'), fraction = ref(0), note = ref(props.initialOrder?.note || '')
-const counterparty = ref(props.initialOrder?.counterparty || '')
+const counterpartyOptions = computed(() => props.counterparties.filter(item => (typeof item === 'string' ? item : item.value) !== 'offline'))
+const offlineOnly = computed(() => props.counterparties.length > 0 && counterpartyOptions.value.length === 0)
+const executionChannel = ref(offlineOnly.value ? 'offline' : executionChannelFor(props.initialOrder))
+const counterparty = ref(props.initialOrder?.counterparty === 'offline' ? '' : props.initialOrder?.counterparty || '')
 const povHours = ref(props.initialOrder?.algorithmParams?.hours ?? 1)
 const povMinutes = ref(props.initialOrder?.algorithmParams?.minutes ?? 0)
 const povParticipation = ref(props.initialOrder?.algorithmParams?.participation ?? 25)
@@ -128,10 +133,12 @@ const displayedAmount = computed({
   set: value => { amount.value = (Number(value) || 0) * (amountUnit.value === 'wan' ? 10000 : 1) },
 })
 const priceInvalid = computed(() => orderType.value === 'limit' && price.value === 0)
-const selectedCounterparty = computed(() => counterparty.value && counterparty.value !== 'offline' ? counterparty.value : null)
-const counterpartyValid = computed(() => !props.customerOrderReadonly || !!counterparty.value)
+const selectedCounterparty = computed(() => executionChannel.value === 'counterparty' ? counterparty.value || null : null)
+const counterpartyValid = computed(() => !props.customerOrderReadonly || executionChannel.value === 'offline' || !!selectedCounterparty.value)
 const sourceAccountValue = computed(() => props.customerOrderReadonly ? props.initialOrder?.accountValue || props.account.id : props.account.id)
 const sourceAccountLabel = computed(() => props.customerOrderReadonly ? props.initialOrder?.accountLabel || accountOptionLabel(props.account) : accountOptionLabel(props.account))
+const accountFrameworkField = ref(null)
+const accountFrameworkTag = ref(null)
 const sourceFrameworkName = computed(() => props.customerOrderReadonly ? props.initialOrder?.frameworkName || '' : selectedFramework.value?.name || '')
 const hasInvalidPovParameters = (hours, minutes, participation) => !isValidPovDuration(hours, minutes)
   || Number(participation) <= 0 || Number(participation) > 25
@@ -142,7 +149,11 @@ const draftPovParticipationError = computed(() => draftAlgorithm.value === 'DMA'
 const algorithmValid = computed(() => !povParameterError.value)
 const usesPercentage = computed(() => executionType.value === 'lowTouch' && quantityMode.value === 'percentage')
 const percentageUnitLabel = computed(() => sourceOrderSide.value === 'buy' ? '最大可买' : sourceOrderSide.value === 'sell' ? '最大可卖' : '最大可买/可卖')
-const usesAmount = computed(() => orderType.value === 'limit' && quantityMode.value === 'amount')
+const visibleQuantityMode = computed({
+  get: () => orderType.value === 'market' && quantityMode.value === 'amount' ? 'quantity' : quantityMode.value,
+  set: mode => { quantityMode.value = mode },
+})
+const usesAmount = computed(() => visibleQuantityMode.value === 'amount')
 const shares = computed(() => {
   if (!usesAmount.value) return (quantity.value || 0) * (unit.value === 'wan' ? 10000 : 1)
   const priceValue = Number(estimatedPrice.value)
@@ -216,6 +227,17 @@ function saveManualInstrument() {
   manualInstrumentVisible.value = false
 }
 function handleAccountVisible(visible) { accountMenuVisible.value = visible; if (!visible) accountSearch.value = '' }
+function revealFrameworkName(event) {
+  const label = event.currentTarget.querySelector('.framework-name')
+  const distance = label.scrollWidth - label.clientWidth
+  label.style.setProperty('--framework-name-shift', `${-Math.max(0, distance)}px`)
+  label.classList.toggle('is-overflowing', distance > 0)
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches && distance > 0) {
+    label.title = label.textContent.trim()
+  } else {
+    label.removeAttribute('title')
+  }
+}
 function openAccountFrameworkMenu() {
   if (props.customerOrderReadonly) return
   activeFrameworkAccountId.value = props.account.id
@@ -280,7 +302,8 @@ watch(() => props.initialOrder, value => {
   unit.value = value.unit || 'shares'
   amountUnit.value = value.amountUnit || 'yuan'
   note.value = value.note || ''
-  counterparty.value = value.counterparty || ''
+  executionChannel.value = offlineOnly.value ? 'offline' : executionChannelFor(value)
+  counterparty.value = value.counterparty === 'offline' ? '' : value.counterparty || ''
   brokerAccountId.value = preferredBrokerAccountId(value)
   applyAccountFramework(props.account, value.frameworkId)
   povExecutionTime.value = value.algorithmParams?.executionTime?.slice() || null
@@ -292,15 +315,14 @@ watch(() => props.initialOrder, value => {
 watch(() => props.account.id, () => { if (props.customerOrderReadonly) return; applyAccountFramework(props.account); resetOrder() })
 watch([ticketSymbol, orderType], () => {
   orderType.value = normalizeOrderType(orderType.value, ticketSymbol.value)
-  if (orderType.value === 'market') quantityMode.value = 'quantity'
   confirming.value = false
 }, { immediate: true })
-watch([orderType, unit], () => { if (!props.customerOrderReadonly && !applyingInitialOrder) reset() })
+watch(unit, () => { if (!props.customerOrderReadonly && !applyingInitialOrder) reset() })
 watch(quantityMode, mode => { if (mode !== 'percentage' && !props.customerOrderReadonly && !applyingInitialOrder) reset() })
 watch(executionType, () => { if (props.customerOrderReadonly) return; selectedManualInstrument.value = null; displaySymbolCode.value = props.symbol.code; search.value = ''; price.value = props.symbol.price; resetOrder() })
 watch(() => props.quote, value => { if (!props.customerOrderReadonly && value && !selectedManualInstrument.value) { orderType.value = 'limit'; price.value = value.price } })
 watch(price, () => { if (!props.closeMode && !usesPercentage.value) fraction.value = 0; confirming.value = false })
-watch([quantity, amount, quantityMode, unit, amountUnit], () => { quantityLimitError.value = '' })
+watch([orderType, quantity, amount, quantityMode, unit, amountUnit], () => { quantityLimitError.value = '' })
 watch([shares, maxSell], ([value, maximum]) => {
   if (props.closeMode && !usesPercentage.value) fraction.value = maximum > 0 ? Math.min(100, Math.max(0, value / maximum * 100)) : 0
 }, { immediate: true })
@@ -338,7 +360,7 @@ function preview(side) {
     return
   }
   const id = Date.now()
-  snapshot.value = { id, orderNo: `WT${id}`, account: sourceAccountValue.value, accountLabel: sourceAccountLabel.value, ...(selectedBrokerAccount.value ? { brokerAccountId: selectedBrokerAccount.value.id, brokerAccountLabel: selectedBrokerAccount.value.name } : {}), ...(props.showFramework && sourceFrameworkName.value ? { frameworkId: frameworkId.value, framework: sourceFrameworkName.value } : {}), ...(props.counterparties.length ? { counterparty: selectedCounterparty.value, executionChannel: selectedCounterparty.value ? 'counterparty' : 'offline' } : {}), ...(['POV', 'TWAP', 'VWAP'].includes(algorithm.value) ? { algorithmParams: { executionTime: povExecutionTime.value?.slice() || null, hours: Number(povHours.value), minutes: Number(povMinutes.value), participation: Number(povParticipation.value) } } : {}), code: ticketSymbol.value.code, name: ticketSymbol.value.name, market: ticketSymbol.value.market, currency: ticketSymbol.value.currency || (ticketSymbol.value.market === 'HK' ? 'HKD' : 'CNY'), lotSize: lotSize.value, isManual: !!ticketSymbol.value.isManual, executionType: executionType.value, algorithm: algorithm.value, note: note.value.trim(), type: orderType.value, side, quantity: orderQuantity, inputAmount: usesAmount.value ? amount.value : null, price: orderType.value === 'limit' ? price.value : null, estimate: estimatedPrice.value * orderQuantity, status: '待报', runStatus: '正常', openClose: props.initialOrder?.openClose || (props.closeMode ? '平' : '开'), attribute: `${orderType.value === 'limit' ? '限价' : '市价'}·${usesAmount.value ? '金额' : '数量'}`, orderValueNumber: usesAmount.value ? amount.value : orderQuantity, orderValue: usesAmount.value ? `${money(amount.value || 0)} CNY` : `${number(orderQuantity)} 股`, filledQuantity: 0, filledPrice: null }
+  snapshot.value = { id, executionChannel: executionChannelFor({ executionChannel: executionChannel.value }), orderNo: `WT${id}`, account: sourceAccountValue.value, accountLabel: sourceAccountLabel.value, ...(selectedBrokerAccount.value ? { brokerAccountId: selectedBrokerAccount.value.id, brokerAccountLabel: selectedBrokerAccount.value.name } : {}), ...(props.showFramework && sourceFrameworkName.value ? { frameworkId: frameworkId.value, framework: sourceFrameworkName.value } : {}), ...(props.counterparties.length ? { counterparty: selectedCounterparty.value } : {}), ...(['POV', 'TWAP', 'VWAP'].includes(algorithm.value) ? { algorithmParams: { executionTime: povExecutionTime.value?.slice() || null, hours: Number(povHours.value), minutes: Number(povMinutes.value), participation: Number(povParticipation.value) } } : {}), code: ticketSymbol.value.code, name: ticketSymbol.value.name, market: ticketSymbol.value.market, currency: ticketSymbol.value.currency || (ticketSymbol.value.market === 'HK' ? 'HKD' : 'CNY'), lotSize: lotSize.value, isManual: !!ticketSymbol.value.isManual, executionType: executionType.value, algorithm: algorithm.value, note: note.value.trim(), type: orderType.value, side, quantity: orderQuantity, inputAmount: usesAmount.value ? amount.value : null, price: orderType.value === 'limit' ? price.value : null, estimate: estimatedPrice.value * orderQuantity, status: '待报', runStatus: '正常', openClose: props.initialOrder?.openClose || (props.closeMode ? '平' : '开'), attribute: `${orderType.value === 'limit' ? '限价' : '市价'}·${usesAmount.value ? '金额' : '数量'}`, orderValueNumber: usesAmount.value ? amount.value : orderQuantity, orderValue: usesAmount.value ? `${money(amount.value || 0)} CNY` : `${number(orderQuantity)} 股`, filledQuantity: 0, filledPrice: null }
   confirming.value = true
 }
 function submit() {
@@ -376,9 +398,13 @@ useDialogShortcuts(manualInstrumentVisible, { confirm: saveManualInstrument, can
       <div class="execution-type-block">
         <el-radio-group v-model="executionType" class="execution-type" :disabled="customerOrderReadonly" :aria-readonly="customerOrderReadonly"><el-radio-button label="lowTouch">系统单</el-radio-button><el-radio-button label="highTouch">手工单</el-radio-button></el-radio-group>
       </div>
-      <div v-if="showFramework" class="order-account-block order-account-framework-block" :class="{ 'is-account-menu-open': accountMenuVisible }">
+      <div v-if="showFramework" ref="accountFrameworkField" class="order-account-block order-account-framework-block" :class="{ 'is-account-menu-open': accountMenuVisible }">
         <div class="field-caption"><span>下单账户</span></div>
-        <el-popover v-model:visible="accountMenuVisible" trigger="click" :disabled="customerOrderReadonly" :teleported="!customerOrderReadonly" placement="bottom-end" :width="296" :offset="4" popper-class="variant-popper trs-order-account-popper trs-account-framework-popper" @show="openAccountFrameworkMenu" @hide="handleAccountVisible(false)"><template #reference><button type="button" class="order-account-framework-trigger" :disabled="customerOrderReadonly" :aria-expanded="accountMenuVisible" :aria-label="customerOrderReadonly ? `下单账户 ${sourceAccountLabel}` : '选择下单账户和客户框架'"><span>{{ sourceAccountLabel }}<template v-if="sourceFrameworkName">【{{ sourceFrameworkName }}】</template></span><svg v-if="!customerOrderReadonly" class="algorithm-chevron" :class="{ 'is-open': accountMenuVisible }" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg></button></template><div class="account-framework-menu"><div class="account-dropdown-search" @click.stop><el-input v-model="accountSearch" placeholder="搜索下单账户" clearable /></div><div class="account-framework-columns"><div class="account-framework-column"><button v-for="item in filteredFrameworkAccounts" :key="item.id" type="button" :class="{ active: item.id === activeFrameworkAccount?.id }" @click="activeFrameworkAccountId = item.id"><span>{{ item.id }}·{{ item.name }}</span><b>›</b></button><p v-if="!filteredFrameworkAccounts.length">未找到下单账户</p></div><div class="account-framework-column is-framework"><div class="account-framework-column-title">客户框架</div><template v-if="activeFrameworkAccount"><button v-for="framework in activeFrameworkAccount.frameworks" :key="framework.id" type="button" :class="{ active: activeFrameworkAccount.id === account.id && framework.id === frameworkId }" @click="handleAccountFrameworkChange(activeFrameworkAccount.id, framework.id); accountMenuVisible = false"><span>{{ framework.name }}</span><b v-if="activeFrameworkAccount.id === account.id && framework.id === frameworkId">✓</b></button></template><p v-else>请选择下单账户</p></div></div></div></el-popover>
+        <el-popover v-model:visible="accountMenuVisible" trigger="click" :disabled="customerOrderReadonly" :teleported="!customerOrderReadonly"
+          :reference-el="accountFrameworkField" placement="bottom-end" :width="324" :offset="4" popper-class="variant-popper trs-order-account-popper trs-account-framework-popper" @show="openAccountFrameworkMenu" @hide="handleAccountVisible(false)"><template #reference><button type="button" class="order-account-framework-trigger" :disabled="customerOrderReadonly" :aria-expanded="accountMenuVisible" :aria-label="customerOrderReadonly ? `下单账户 ${sourceAccountLabel}` : '选择下单账户和客户框架'"><span>{{ sourceAccountLabel }}</span><el-tag v-if="sourceFrameworkName" ref="accountFrameworkTag" class="order-framework-tag" size="small" type="info">客户框架</el-tag><svg v-if="!customerOrderReadonly" class="algorithm-chevron" :class="{ 'is-open': accountMenuVisible }" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg></button></template><div class="account-framework-menu"><div class="account-dropdown-search" @click.stop><el-input v-model="accountSearch" placeholder="搜索下单账户" clearable /></div><div class="account-framework-columns"><div class="account-framework-column"><button v-for="item in filteredFrameworkAccounts" :key="item.id" type="button" :class="{ active: item.id === activeFrameworkAccount?.id }" @click="activeFrameworkAccountId = item.id"><span>{{ item.id }}·{{ item.name }}</span><b>›</b></button><p v-if="!filteredFrameworkAccounts.length">未找到下单账户</p></div><div class="account-framework-column is-framework"><div class="account-framework-column-title">客户框架</div><template v-if="activeFrameworkAccount"><button v-for="framework in activeFrameworkAccount.frameworks" :key="framework.id" type="button" :class="{ active: activeFrameworkAccount.id === account.id && framework.id === frameworkId }" @mouseenter="revealFrameworkName" @focus="revealFrameworkName" @click="handleAccountFrameworkChange(activeFrameworkAccount.id, framework.id); accountMenuVisible = false"><span class="framework-name"><span class="framework-name-text">{{ framework.name }}</span></span><b v-if="activeFrameworkAccount.id === account.id && framework.id === frameworkId">✓</b></button></template><p v-else>请选择下单账户</p></div></div></div></el-popover>
+        <el-tooltip virtual-triggering :virtual-ref="accountFrameworkTag" :trigger-keys="[]" placement="top-end" effect="dark" popper-class="order-help-popper"
+          :content="`客户框架 ${sourceFrameworkName}`" :disabled="!sourceFrameworkName || accountMenuVisible"
+          :show-after="250" :enterable="false" />
       </div>
       <div v-else class="order-account-block" :class="{ 'is-account-menu-open': accountMenuVisible }">
         <div class="field-caption"><span>下单账户</span></div>
@@ -388,9 +414,9 @@ useDialogShortcuts(manualInstrumentVisible, { confirm: saveManualInstrument, can
         <div class="field-caption"><span>内部上手方账户</span></div>
         <el-select v-model="brokerAccountId" :disabled="fieldsLocked" :placeholder="fieldsLocked ? '--' : '请选择'" :aria-label="`内部上手方账户 ${selectedBrokerAccount?.name || '--'}`" placement="bottom-end" :fallback-placements="['bottom-end', 'top-end']" :offset="12" popper-class="variant-popper order-account-popper" @visible-change="visible => { brokerAccountMenuVisible = visible; if (!visible) brokerAccountSearch = '' }"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="brokerAccountSearch" placeholder="搜索内部上手方账户" clearable /></div></template><el-option v-for="item in filteredBrokerAccounts" :key="item.id" :label="item.name" :value="item.id" /></el-select>
       </div>
-      <div v-if="counterparties.length" class="order-account-block order-counterparty-block">
+      <div v-if="counterpartyOptions.length && executionChannel === 'counterparty'" class="order-account-block order-counterparty-block">
         <div class="field-caption"><span>上手方</span></div>
-        <el-select v-model="counterparty" clearable placeholder="请选择" aria-label="上手方" popper-class="variant-popper"><el-option v-for="item in counterparties" :key="typeof item === 'string' ? item : item.value" :label="typeof item === 'string' ? item : item.label" :value="typeof item === 'string' ? item : item.value" /></el-select>
+        <el-select v-model="counterparty" clearable placeholder="请选择" aria-label="上手方" popper-class="variant-popper"><el-option v-for="item in counterpartyOptions" :key="typeof item === 'string' ? item : item.value" :label="typeof item === 'string' ? item : item.label" :value="typeof item === 'string' ? item : item.value" /></el-select>
       </div>
     </section>
     <section class="order-symbol-block">
@@ -406,7 +432,7 @@ useDialogShortcuts(manualInstrumentVisible, { confirm: saveManualInstrument, can
       <template v-else><div class="field-caption"><span>订单价格</span><el-radio-group v-model="orderType" class="quantity-mode order-price-type" size="small" :disabled="customerOrderReadonly" :aria-readonly="customerOrderReadonly"><el-radio-button label="limit">限价</el-radio-button><el-radio-button v-if="marketOrderAllowed" label="market">市价</el-radio-button></el-radio-group></div><div class="market-price-note"><b>以市场价格成交</b></div></template>
     </section>
     <section class="quantity-block">
-      <div class="field-caption"><label :for="usesPercentage ? 'variant-percentage' : usesAmount ? 'variant-amount' : 'variant-quantity'">{{ usesAmount ? '订单金额' : '订单数量' }}</label><div class="quantity-caption-actions"><span v-if="!usesAmount && lotSizeLabel" class="order-lot-tag">{{ lotSizeLabel }}</span><el-radio-group v-model="quantityMode" class="quantity-mode" size="small" :disabled="customerOrderReadonly" :aria-readonly="customerOrderReadonly"><el-radio-button label="quantity">数量</el-radio-button><el-radio-button v-if="orderType === 'limit'" label="amount">金额</el-radio-button></el-radio-group></div></div>
+      <div class="field-caption"><label :for="usesPercentage ? 'variant-percentage' : usesAmount ? 'variant-amount' : 'variant-quantity'">{{ usesAmount ? '订单金额' : '订单数量' }}</label><div class="quantity-caption-actions"><span v-if="!usesAmount && lotSizeLabel" class="order-lot-tag">{{ lotSizeLabel }}</span><el-radio-group v-model="visibleQuantityMode" class="quantity-mode" size="small" :disabled="customerOrderReadonly" :aria-readonly="customerOrderReadonly"><el-radio-button label="quantity">数量</el-radio-button><el-radio-button v-if="orderType === 'limit'" label="amount">金额</el-radio-button></el-radio-group></div></div>
       <div v-if="usesPercentage" class="quantity-input-row percentage-input-row">
         <el-input id="variant-percentage" :model-value="`${fraction}%`" readonly aria-label="订单数量百分比" title="拖动滑块调整比例，聚焦后恢复为 0 股并手动输入" @focus="focusManualQuantity" />
         <span class="percentage-unit">{{ percentageUnitLabel }}</span>
@@ -436,16 +462,25 @@ useDialogShortcuts(manualInstrumentVisible, { confirm: saveManualInstrument, can
           </div>
         </ExecutionAlgorithmTabs>
       </section>
+      <ExecutionChannelField v-model="executionChannel" :offline-only="offlineOnly" />
       <div v-if="executionType === 'lowTouch'" class="capacity-pair" :class="{ 'is-single': lockedContext && sourceOrderSide }"><div v-if="!lockedContext || sourceOrderSide !== 'sell'">最大可买<b>{{ number(maxBuy) }} 股</b></div><div v-if="!lockedContext || sourceOrderSide === 'sell'"><div class="total-heading"><span>最大可卖</span><el-tooltip content="最大可卖(名本) = 持仓均价*卖出股数（卖出股数暂不支持碎股，不满足1手按照1手处理，向下取整）" placement="top" popper-class="order-help-popper"><button type="button" class="total-help" aria-label="最大可卖说明"><el-icon><InfoFilled /></el-icon></button></el-tooltip></div><b>{{ number(maxSell) }} 股</b></div></div>
     </section>
     <section v-if="executionType === 'highTouch' || customerOrderReadonly" class="order-note-block"><div class="field-caption"><label for="manual-order-note">备注</label></div><el-input id="manual-order-note" v-model="note" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="请输入备注" /></section>
-    <section class="submit-block"><div class="trade-buttons"><el-button v-if="!sourceOrderSide || sourceOrderSide === 'buy'" class="buy-action" :disabled="!canBuy" @click="preview('buy')">买入</el-button><el-button v-if="!sourceOrderSide || sourceOrderSide === 'sell'" class="sell-action" :disabled="!canSell" @click="preview('sell')">卖出</el-button></div><template v-if="executionType === 'lowTouch'"><div class="order-totals"><div v-if="!lockedContext || sourceOrderSide !== 'sell'" class="total-item"><span>买入预估(股)</span><b>{{ buyShares ? number(buyShares) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide === 'sell'" class="total-item"><div class="total-heading"><span>卖出预估(股)</span></div><b>{{ sellShares ? number(sellShares) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide !== 'sell'" class="total-item"><span>买入金额(CNY)</span><b>{{ buyShares ? money(buyShares * (estimatedPrice || 0)) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide === 'sell'" class="total-item"><div class="total-heading"><span>预估卖出金额(CNY)</span></div><b>{{ sellShares ? money(sellShares * (estimatedPrice || 0)) : '--' }}</b></div></div></template></section>
+    <section class="submit-block"><div class="trade-buttons"><el-button v-if="!sourceOrderSide || sourceOrderSide === 'buy'" class="buy-action" :disabled="!canBuy" @click="preview('buy')">买入</el-button><el-button v-if="!sourceOrderSide || sourceOrderSide === 'sell'" class="sell-action" :disabled="!canSell" @click="preview('sell')">卖出</el-button></div><template v-if="executionType === 'lowTouch' || !fieldsLocked"><div class="order-totals"><div v-if="!lockedContext || sourceOrderSide !== 'sell'" class="total-item"><span>买入预估(股)</span><b>{{ buyShares ? number(buyShares) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide === 'sell'" class="total-item"><div class="total-heading"><span>卖出预估(股)</span></div><b>{{ sellShares ? number(sellShares) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide !== 'sell'" class="total-item"><span>买入金额(CNY)</span><b>{{ buyShares ? money(buyShares * (estimatedPrice || 0)) : '--' }}</b></div><div v-if="!lockedContext || sourceOrderSide === 'sell'" class="total-item"><div class="total-heading"><span>预估卖出金额(CNY)</span></div><b>{{ sellShares ? money(sellShares * (estimatedPrice || 0)) : '--' }}</b></div></div></template></section>
   </div>
-  <BaseDialog v-model="confirming" :title="confirmationTitle" width="460px" align-center append-to-body class="variant-confirm order-confirm" :close-on-press-escape="false"><template v-if="snapshot"><div class="confirm-identity" :class="snapshot.side"><span>{{ snapshot.side === 'buy' ? '买入' : '卖出' }}</span><strong>{{ snapshot.name }}</strong><small>{{ snapshot.code }}</small></div><p v-if="exceedsMaxBuy" class="buy-capacity-warning" role="alert">订单数量大于最大可买数量，委托可能不会成功，请确认。</p><div class="confirm-key-metrics"><div><span>订单价格({{ snapshot.currency }})</span><b>{{ snapshot.type === 'limit' ? money(snapshot.price) : '市价' }}</b></div><div><span>订单数量(股)</span><b>{{ number(snapshot.quantity) }}</b></div><div><span>预估金额(CNY)</span><b>{{ money(snapshot.estimate) }}</b></div></div><dl class="confirm-details"><dt>下单账户</dt><dd>{{ snapshot.accountLabel || snapshot.account }}</dd><template v-if="snapshot.brokerAccountId"><dt>内部上手方账户</dt><dd>{{ snapshot.brokerAccountLabel }}</dd></template><template v-if="snapshot.framework"><dt>客户框架</dt><dd>{{ snapshot.framework }}</dd></template><template v-if="snapshot.executionChannel"><dt>上手方</dt><dd>{{ snapshot.counterparty || '线下单' }}</dd></template><template v-if="snapshot.algorithmParams"><dt>运行时间</dt><dd>{{ snapshot.algorithmParams.hours }} 时 {{ snapshot.algorithmParams.minutes }} 分</dd><dt>市场成交占比</dt><dd>{{ snapshot.algorithmParams.participation }}%</dd></template><template v-if="snapshot.inputAmount !== null"><dt>订单金额</dt><dd>{{ money(snapshot.inputAmount) }} CNY</dd></template><dt>订单类型</dt><dd><span class="order-confirm-tag">{{ snapshot.executionType === 'highTouch' ? '手工单' : '系统单' }}</span></dd><dt>执行算法</dt><dd><span class="order-confirm-tag">{{ algorithmDisplay(snapshot.algorithm) }}</span></dd><dt>订单方式</dt><dd><span class="order-confirm-tag">{{ snapshot.type === 'limit' ? '限价单' : '市价单' }}</span></dd><template v-if="snapshot.note"><dt>备注</dt><dd>{{ snapshot.note }}</dd></template></dl></template><template #footer><el-button @click="confirming = false">返回</el-button><el-button type="primary" @click="submit">确认{{ snapshot?.side === 'buy' ? '买入' : '卖出' }}</el-button></template></BaseDialog>
+  <BaseDialog v-model="confirming" :title="confirmationTitle" width="460px" align-center append-to-body class="variant-confirm order-confirm" :close-on-press-escape="false"><template v-if="snapshot"><div class="confirm-identity" :class="snapshot.side"><span>{{ snapshot.side === 'buy' ? '买入' : '卖出' }}</span><strong>{{ snapshot.name }}</strong><small>{{ snapshot.code }}</small></div><p v-if="exceedsMaxBuy" class="buy-capacity-warning" role="alert">订单数量大于最大可买数量，委托可能不会成功，请确认。</p><div class="confirm-key-metrics"><div><span>订单价格({{ snapshot.currency }})</span><b>{{ snapshot.type === 'limit' ? money(snapshot.price) : '市价' }}</b></div><div><span>订单数量(股)</span><b>{{ number(snapshot.quantity) }}</b></div><div><span>预估金额(CNY)</span><b>{{ money(snapshot.estimate) }}</b></div></div><dl class="confirm-details"><dt>下单账户</dt><dd>{{ snapshot.accountLabel || snapshot.account }}</dd><template v-if="snapshot.brokerAccountId"><dt>内部上手方账户</dt><dd>{{ snapshot.brokerAccountLabel }}</dd></template><template v-if="snapshot.framework"><dt>客户框架</dt><dd>{{ snapshot.framework }}</dd></template><template v-if="snapshot.counterparty"><dt>上手方</dt><dd>{{ snapshot.counterparty }}</dd></template><dt>执行通道</dt><dd>{{ executionChannelLabels[snapshot.executionChannel] }}</dd><template v-if="snapshot.algorithmParams"><dt>运行时间</dt><dd>{{ snapshot.algorithmParams.hours }} 时 {{ snapshot.algorithmParams.minutes }} 分</dd><dt>市场成交占比</dt><dd>{{ snapshot.algorithmParams.participation }}%</dd></template><template v-if="snapshot.inputAmount !== null"><dt>订单金额</dt><dd>{{ money(snapshot.inputAmount) }} CNY</dd></template><dt>订单类型</dt><dd><span class="order-confirm-tag">{{ snapshot.executionType === 'highTouch' ? '手工单' : '系统单' }}</span></dd><dt>执行算法</dt><dd><span class="order-confirm-tag">{{ algorithmDisplay(snapshot.algorithm) }}</span></dd><dt>订单方式</dt><dd><span class="order-confirm-tag">{{ snapshot.type === 'limit' ? '限价单' : '市价单' }}</span></dd><template v-if="snapshot.note"><dt>备注</dt><dd>{{ snapshot.note }}</dd></template></dl></template><template #footer><el-button @click="confirming = false">返回</el-button><el-button type="primary" @click="submit">确认{{ snapshot?.side === 'buy' ? '买入' : '卖出' }}</el-button></template></BaseDialog>
   <BaseDialog v-model="manualInstrumentVisible" title="手动新增标的" width="400px" align-center append-to-body class="variant-confirm manual-instrument-dialog" :close-on-press-escape="false"><p class="manual-instrument-notice">您正在添加非标准标的，请确认标的名称、代码和市场。</p><div class="manual-instrument-form"><label>标的名称<el-input v-model="manualInstrumentName" placeholder="请输入标的名称" /></label><label>标的代码<el-input v-model="manualInstrumentCode" placeholder="请输入标的代码" /></label><label>所属市场<el-select v-model="manualInstrumentMarket" aria-label="所属市场" popper-class="variant-popper"><el-option v-for="item in manualInstrumentMarketOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></label><p v-if="manualInstrumentError" class="manual-instrument-error" role="alert">{{ manualInstrumentError }}</p></div><template #footer><el-button @click="manualInstrumentVisible = false">取消[Esc]</el-button><el-button type="primary" @click="saveManualInstrument">新增标的[Enter]</el-button></template></BaseDialog>
 </template>
 
 <style scoped>
+.order-account-framework-trigger > .order-framework-tag {
+  flex: none;
+  font-size: 11px;
+}
+.order-account-framework-trigger > .order-framework-tag:hover {
+  background: var(--el-tag-bg-color);
+  border-color: var(--el-tag-hover-color);
+}
 .order-form .capacity-pair .total-help { display: none; }
 .order-form .order-algorithm-block{grid-template-columns:minmax(0,1fr) auto;column-gap:8px}
 .order-form .order-algorithm-block .field-caption{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}

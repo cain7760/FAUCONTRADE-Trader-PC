@@ -1,4 +1,6 @@
 <script setup>
+import ExecutionChannelField from './ExecutionChannelField.vue'
+import { executionChannelFor } from '../executionChannel.js'
 import ExecutionTimeRange from '../../../components/trading/ExecutionTimeRange.vue'
 import ExecutionAlgorithmTabs from '../../../components/trading/ExecutionAlgorithmTabs.vue'
 import { executionDurationMinutes } from '../../../domain/orders/executionSchedule.js'
@@ -19,6 +21,7 @@ const emit = defineEmits(['update:modelValue', 'submit'])
 const quote = ref(null), executionType = ref('lowTouch'), side = ref('buy'), orderType = ref('limit')
 const price = ref(null), quantityMode = ref('quantity'), quantity = ref(null), amount = ref(null)
 const unit = ref('shares'), amountUnit = ref('yuan')
+const executionChannel = ref(executionChannelFor(props.order))
 const algorithm = ref('DMA'), povHours = ref(1), povMinutes = ref(0), povParticipation = ref(25)
 const algorithmPopoverVisible = ref(false)
 const draftAlgorithm = ref(algorithm.value)
@@ -98,6 +101,7 @@ const changed = computed(() => {
     || side.value !== order.side || orderType.value !== (order.type === 'market' ? 'market' : 'limit')
     || (!isMarket.value && Number(price.value) !== Number(order.price))
     || quantityDelta.value !== 0 || (usesAmount.value ? Number(amount.value) !== Number(order.inputAmount) : order.inputAmount != null)
+    || executionChannel.value !== executionChannelFor(order)
     || algorithm.value !== (algorithmDisplay(order.algorithm) || 'DMA')
     || (['POV', 'TWAP', 'VWAP'].includes(algorithm.value) && JSON.stringify([Number(povHours.value), Number(povMinutes.value), Number(povParticipation.value)])
       !== JSON.stringify([Number(order.algorithmParams?.hours ?? 1), Number(order.algorithmParams?.minutes ?? 0), Number(order.algorithmParams?.participation ?? 10)]))
@@ -141,6 +145,7 @@ watch(() => props.order, order => {
   unit.value = 'shares'
   amountUnit.value = 'yuan'
   algorithm.value = algorithmDisplay(order?.algorithm) || 'DMA'
+  executionChannel.value = executionChannelFor(order)
   povExecutionTime.value = order?.algorithmParams?.executionTime?.slice() || null
   povHours.value = order?.algorithmParams?.hours ?? 1
   povMinutes.value = order?.algorithmParams?.minutes ?? 0
@@ -198,7 +203,8 @@ function submit() {
   emit('submit', {
     orderId: props.order.id, orderNo: props.order.orderNo,
     brokerAccountId: selectedBrokerAccount.value?.id || null, brokerAccountLabel: selectedBrokerAccount.value?.name || null,
-    executionType: executionType.value, side: side.value, type: orderType.value,
+    executionType: executionType.value, executionChannel: executionChannelFor({ executionChannel: executionChannel.value }),
+    side: side.value, type: orderType.value,
     price: isMarket.value ? null : Number(price.value), quantity: nextQuantity.value,
     inputAmount: usesAmount.value ? Number(amount.value) : null,
     algorithm: algorithm.value,
@@ -262,6 +268,7 @@ useDialogShortcuts(isOpen, { confirm: submit, cancel: close })
               </div>
             </ExecutionAlgorithmTabs>
           </section>
+          <ExecutionChannelField v-model="executionChannel" />
           <el-slider v-model="sliderFraction" :step="1" :marks="{ 0: '0%', 25: '25%', 50: '50%', 75: '75%', 100: '100%' }" aria-label="调整订单数量百分比" />
           <div class="amend-order-capacity"><span class="total-heading"><span>{{ capacityLabel }}</span><el-tooltip v-if="side === 'sell'" content="最大可卖为原订单总数量，修改后的订单总数量不得低于已成数量。" :trigger="['hover', 'focus']" placement="top" popper-class="order-help-popper"><button type="button" class="total-help" aria-label="最大可卖说明"><el-icon><InfoFilled /></el-icon></button></el-tooltip></span><b>{{ number(maximumQuantity) }} 股</b></div>
         </section>

@@ -32,7 +32,7 @@ test('持仓导出所有盈亏使用带符号数值，市值和数量不受影�
   const row = { direction: '多', code: '000001', market: 'SZ', name: '平安银行', cost: 10, price: 11, opening: 1000, qty: 1000, available: 900,
     value: 11000, marginOccupied: 1000, marginRate: 10, floatingProfit: 1234.56, dailyRealizedProfit: -234.56, totalProfit: 1000, account: 'TZS_T0', currency: 'CNY' }
   exportPositions([row])
-  for (const [label, expected] of [['浮动盈亏', '+1,234.56'], ['实现盈亏', '-234.56'], ['总盈亏', '+1,000.00']]) {
+  for (const [label, expected] of [['浮动盈亏', '+1,234.56'], ['当日实现盈亏', '-234.56'], ['总盈亏', '+1,000.00']]) {
     const index = result.header.indexOf(label)
     if (index >= 0) assert.equal(result.records[0][index], expected)
   }

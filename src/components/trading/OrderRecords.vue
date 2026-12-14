@@ -5,6 +5,7 @@ import { ArrowDownBold, Search, Refresh, InfoFilled } from '@element-plus/icons-
 import SortHeader from './SortHeader.vue'
 import ColumnConfigPopover from './ColumnConfigPopover.vue'
 import TradingTable from './TradingTable.vue'
+import OrderStatusTag from './OrderStatusTag.vue'
 const props = defineProps({ context: { type: Object, required: true }, historical: Boolean, additionalFilterCount: { type: Number, default: 1 }, indexOffset: { type: Number, default: 0 }, accountIds: { type: Array, default: null } })
 const extraFilterCount = useSlots()['after-order-number'] ? props.additionalFilterCount : 0
 const { currencyFor, orderActivity, orderActivityHint, orderValueWithUnit, sharesWithUnit } = props.context
@@ -31,7 +32,7 @@ const displayedOrders = computed(() => props.accountIds ? sortOrderRows(ordersFo
             <template v-for="columnKey in orderVisibleColumnKeys" :key="columnKey">
               <el-table-column v-if="columnKey === 'code'" prop="code" fixed="left" label="证券代码" width="68"/>
               <el-table-column v-else-if="columnKey === 'name'" prop="name" fixed="left" label="证券名称" width="68"/>
-              <el-table-column v-else-if="columnKey === 'status'" prop="status" label="订单状态" width="120" align="center" header-align="center" class-name="order-status-column" label-class-name="order-status-column"><template #default="{row}"><span class="order-status" :class="`is-${orderStatusVisual(row.status).tone}`"><svg class="order-status-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path :d="orderStatusVisual(row.status).path" /></svg>{{ row.status }}</span></template></el-table-column>
+              <el-table-column v-else-if="columnKey === 'status'" prop="status" label="订单状态" width="120" align="center" header-align="center" class-name="order-status-column" label-class-name="order-status-column"><template #default="{row}"><OrderStatusTag :label="row.status" :visual="orderStatusVisual(row.status)" /></template></el-table-column>
               <el-table-column v-else-if="columnKey === 'openClose'" prop="openClose" label="开平方向" width="64"><template #default="{row}">{{ row.openClose === '开' ? '开仓' : '平仓' }}</template></el-table-column>
               <el-table-column v-else-if="columnKey === 'side'" label="方向" width="64" align="left" header-align="left"><template #default="{row}"><span :class="row.side==='buy'?'up':'down'">{{ row.side==='buy'?'买':'卖' }}</span></template></el-table-column>
               <el-table-column v-else-if="columnKey === 'attribute'" prop="attribute" label="订单属性" width="64"><template #default="{row}">{{ row.type === 'market' ? '市价单' : '限价单' }}</template></el-table-column>

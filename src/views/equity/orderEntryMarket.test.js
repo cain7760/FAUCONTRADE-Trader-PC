@@ -6,13 +6,14 @@ import { readFileSync } from 'node:fs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import * as vue from 'vue'
 import * as marketRules from './orderMarketRules.js'
+import { executionChannelFor } from './executionChannel.js'
 import { defaultAlgorithmForMarket } from './orderAlgorithmDefaults.js'
 
 // 直接执行真实 SFC setup，替代展示层依赖，覆盖初始化、市场切换及提交门禁。
 function setup(file, props, events = [], environment = {}) {
   const { descriptor } = parse(readFileSync(new URL(file, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'market-rules-test' }).content
-  const imports = { povParticipationError, povExecutionTimeError: (symbol, range) => povExecutionTimeError(symbol, range, new Date('2026-11-12T10:00:00+08:00')), tradingTimeErrorKey: 'faucon-demo-trading-time-error', isValidPovDuration, povParametersError: (symbol, params, _now, required) => povParametersError(symbol, params, new Date('2026-11-12T10:00:00+08:00'), required), povOrderTimeError: order => povOrderTimeError(order, new Date('2026-11-12T10:00:00+08:00')), resolvePovExecutionTime, executionDurationMinutes, ExecutionTimeRange: {}, ExecutionAlgorithmTabs: {}, PovDeadline: {}, ...vue, ...marketRules, defaultAlgorithmForMarket, ArrowDown: {}, ArrowUp: {}, CircleClose: {}, InfoFilled: {},
+  const imports = { povParticipationError, povExecutionTimeError: (symbol, range) => povExecutionTimeError(symbol, range, new Date('2026-11-12T10:00:00+08:00')), tradingTimeErrorKey: 'faucon-demo-trading-time-error', isValidPovDuration, povParametersError: (symbol, params, _now, required) => povParametersError(symbol, params, new Date('2026-11-12T10:00:00+08:00'), required), povOrderTimeError: order => povOrderTimeError(order, new Date('2026-11-12T10:00:00+08:00')), resolvePovExecutionTime, executionDurationMinutes, ExecutionChannelField: {}, executionChannelFor, ExecutionTimeRange: {}, ExecutionAlgorithmTabs: {}, PovDeadline: {}, ...vue, ...marketRules, defaultAlgorithmForMarket, ArrowDown: {}, ArrowUp: {}, CircleClose: {}, InfoFilled: {},
     ElMessage: { error: message => events.push(['error', message]), success() {} },
     money: String, number: String, formatPrice: String, globalTradingConfig: {}, useDialogShortcuts() {},
     BaseDialog: {}, PositionOrderDialog: {}, OrderContextOverview: {}, inject: (_key, fallback) => fallback, ...environment }
@@ -25,6 +26,76 @@ const account = { id: 'TZS_T0', cash: 1000000 }
 function propsFor(symbol = a) {
   return vue.reactive({ symbol, account, instruments: [a, hk], accounts: [account], counterparties: [], brokerAccounts: [], initialOrder: null })
 }
+test('下单、平仓及追单切换市价与限价后保留手输数量并更新参考价格', async () => {
+  for (const [executionType, closeMode, sourceOrderSide] of [
+    ['lowTouch', false, undefined], ['highTouch', false, undefined],
+    ['lowTouch', true, 'sell'], ['lowTouch', false, 'buy'],
+  ]) {
+    const scope = vue.effectScope()
+    try {
+      const props = propsFor()
+      props.closeMode = closeMode
+      props.initialOrder = { executionType, sourceOrderSide, type: 'limit', price: 13, quantity: 100, algorithm: 'DMA' }
+      const form = scope.run(() => setup('./components/OrderTicket.vue', props))
+      form.quantity.value = 800
+      await vue.nextTick()
+      form.orderType.value = 'market'
+      await vue.nextTick()
+      assert.equal(form.quantity.value, 800)
+      assert.equal(form.estimatedPrice.value, a.price)
+      form.orderType.value = 'limit'
+      await vue.nextTick()
+      assert.equal(form.quantity.value, 800)
+      assert.equal(form.estimatedPrice.value, 13)
+      form.orderType.value = 'market'
+      await vue.nextTick()
+      props.quote = { price: 12.5 }
+      await vue.nextTick()
+      assert.equal(form.orderType.value, 'limit')
+      assert.equal(form.quantity.value, 800)
+      assert.equal(form.estimatedPrice.value, 12.5)
+    } finally {
+      scope.stop()
+    }
+  }
+})
+test('限价与市价切换保留百分比和限价金额，主动切换规模模式时清空', async t => {
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const form = scope.run(() => setup('./components/OrderTicket.vue', propsFor()))
+  form.price.value = 12.34
+  await vue.nextTick()
+  form.quantityMode.value = 'amount'
+  await vue.nextTick()
+  form.displayedAmount.value = 24000
+  form.orderType.value = 'market'
+  await vue.nextTick()
+  assert.equal(form.visibleQuantityMode.value, 'quantity')
+  assert.equal(form.buyShares.value, 0)
+  form.orderType.value = 'limit'
+  await vue.nextTick()
+  assert.equal(form.visibleQuantityMode.value, 'amount')
+  assert.equal(form.displayedAmount.value, 24000)
+  assert.equal(form.price.value, 12.34)
+
+  form.quantityMode.value = 'quantity'
+  await vue.nextTick()
+  assert.equal(form.displayedAmount.value, undefined)
+  form.size(37)
+  for (const type of ['market', 'limit']) {
+    form.orderType.value = type
+    await vue.nextTick()
+    assert.equal(form.usesPercentage.value, true)
+    assert.equal(form.fraction.value, 37)
+    assert.equal(form.sellShares.value, 300)
+  }
+  form.quantityMode.value = 'amount'
+  await vue.nextTick()
+  assert.equal(form.fraction.value, 0)
+  assert.equal(form.quantity.value, undefined)
+  assert.equal(form.displayedAmount.value, undefined)
+  assert.equal(form.price.value, 12.34)
+})
 test('真实下单组件：A股市价切到港股自动限价，回切保留限价且恢复市价能力', async () => {
   const scope = vue.effectScope()
   const props = propsFor()
@@ -296,3 +367,56 @@ for (const name of ['TWAP', 'VWAP']) {
     scope.stop()
   })
 }
+
+test('默认使用上手发单，手工单提交所选通道，QFII 不进入提交数据', async () => {
+  const scope = vue.effectScope(), events = []
+  const props = propsFor()
+  const form = scope.run(() => setup('./components/OrderTicket.vue', props, events))
+  assert.equal(form.executionChannel.value, 'counterparty')
+  form.executionType.value = 'highTouch'
+  await vue.nextTick()
+  form.algorithm.value = 'DMA'
+  form.price.value = 12
+  form.quantity.value = 100
+  form.executionChannel.value = 'offline'
+  form.preview('buy')
+  assert.equal(form.snapshot.value.executionChannel, 'offline')
+  form.submit()
+  assert.equal(events.find(([name]) => name === 'order')[1].executionChannel, 'offline')
+  assert.equal(executionChannelFor({ executionChannel: 'qfii' }), 'counterparty')
+  scope.stop()
+})
+
+test('TRS 上手发单要求上手方，系统外执行保留客户订单并提交空上手方', () => {
+  const scope = vue.effectScope()
+  const props = propsFor()
+  props.counterparties = [{ label: '中金公司', value: '中金公司' }]
+  props.customerOrderReadonly = true
+  props.initialOrder = { executionType: 'highTouch', type: 'limit', price: 12, quantity: 100, algorithm: 'DMA' }
+  const form = scope.run(() => setup('./components/OrderTicket.vue', props))
+  assert.equal(form.executionChannel.value, 'counterparty')
+  assert.equal(form.canBuy.value, false)
+  form.counterparty.value = '中金公司'
+  form.preview('buy')
+  assert.equal(form.snapshot.value.counterparty, '中金公司')
+  form.executionChannel.value = 'offline'
+  form.preview('buy')
+  assert.equal(form.snapshot.value.executionChannel, 'offline')
+  assert.equal(form.snapshot.value.counterparty, null)
+  scope.stop()
+})
+
+test('改单回填已有执行通道，只改通道也可提交', () => {
+  const scope = vue.effectScope(), events = []
+  const props = vue.reactive({ symbol: a, account, brokerAccounts: [], order: {
+    ...a, id: 'with-channel', type: 'limit', side: 'buy', quantity: 100, algorithm: 'DMA', executionChannel: 'offline',
+  } })
+  const form = scope.run(() => setup('./components/AmendOrderDialog.vue', props, events))
+  assert.equal(form.changed.value, false)
+  assert.equal(form.executionChannel.value, 'offline')
+  form.executionChannel.value = 'counterparty'
+  assert.equal(form.canSubmit.value, true)
+  form.submit()
+  assert.equal(events.find(([name]) => name === 'submit')[1].executionChannel, 'counterparty')
+  scope.stop()
+})

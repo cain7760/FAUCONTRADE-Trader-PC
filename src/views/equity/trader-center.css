@@ -111,6 +111,7 @@
 }
 
 .trader-secondary-nav button > .el-icon:first-child { font-size: 16px; }
+.trader-secondary-nav button:not(.active) > .el-icon:first-child { color: var(--el-text-color-secondary); }
 .trader-menu-group .trader-menu-chevron { margin-inline-start: auto; }
 .trader-menu-group[aria-expanded="true"] .trader-menu-chevron { transform: rotate(90deg); }
 .trader-menu-children { display: grid; gap: 2px; }

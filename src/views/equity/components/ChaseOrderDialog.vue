@@ -15,6 +15,7 @@ watch(() => props.modelValue, visible => {
   quote.value = null
   initialOrder.value = {
     executionType: order?.executionType === 'highTouch' || order?.orderType === '手工单' ? 'highTouch' : 'lowTouch',
+    executionChannel: order?.executionChannel,
     algorithm: order?.algorithm,
     algorithmParams: order?.algorithmParams,
     type: order?.type === 'market' ? 'market' : 'limit',

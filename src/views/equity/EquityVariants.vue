@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, CircleClose, Close, EditPen, More } from '@element-plus/icons-vue'
+import { Close } from '@element-plus/icons-vue'
 import SettingsMenuIcon from '../../SettingsMenuIcon.vue'
 import { accounts, accountTypes, brokerAccounts, customerFrameworks } from './fixtures'
 import { marketInstruments, variantRows, zeroAvailablePosition, variants, money, signedMoney, number, price as formatPrice } from './variantData'
@@ -11,6 +11,7 @@ import { columnOptionsFor } from './tableFieldDefinitions'
 import { orderTypeError } from './orderMarketRules.js'
 import { currencyFor, orderActivity, orderActivityHint, orderValueWithUnit, sharesWithUnit } from './tradingPresentation'
 import { useTicketDock } from './useTicketDock'
+import { fitFilterBar } from '../../components/trading/fitFilterBar.js'
 import { useDialogShortcuts } from '../../composables/useDialogShortcuts'
 import BaseDialog from '../../components/BaseDialog.vue'
 import PasswordChangeForm from '../../components/auth/PasswordChangeForm.vue'
@@ -18,6 +19,8 @@ import { addManualEquityOrderToPool } from './trsOrderStore'
 import { useTraderCenterSession } from './useTraderCenterSession'
 import { tradingContextKey } from './tradingContext'
 import TradingAppShell from '../../layout/TradingAppShell.vue'
+import HeaderTransactionNotice from '../../layout/HeaderTransactionNotice.vue'
+import { readDemoAccount, leaveDemoSession } from '../../domain/auth/demoSession.js'
 import EquityTradingPage from './pages/EquityTradingPage.vue'
 import TraderCenterPage from './pages/TraderCenterPage.vue'
 import OptionsTradingPage from './pages/OptionsTradingPage.vue'
@@ -33,6 +36,7 @@ const initialVariant = new URLSearchParams(location.search).get('layout')
 const assetUrl = name => `${import.meta.env.BASE_URL}original-icons/${name}`
 const variant = ref(variants.some(v => v.id === initialVariant) ? initialVariant : 'classic')
 const activeNav = ref('权益交易')
+const signedInAccount = readDemoAccount()
 const viewportWidth = ref(window.innerWidth)
 const messageCenterVisible = ref(false)
 const messageCategory = ref('全部')
@@ -60,8 +64,19 @@ function canSubmitTradingOperation() {
   if (error) { ElMessage.error(error); return false }
   return true
 }
-const transactionToasts = ref([])
-const transactionToastTimers = new Map()
+const activeTransactionMessage = ref(null)
+let transactionNoticeTimer
+const latestTransactionNotice = computed(() => {
+  const message = activeTransactionMessage.value
+  if (!message) return null
+  const trade = message.trade
+  const status = tradeStatusLabel(trade.status)
+  return {
+    id: message.id, name: trade.name, code: trade.code, status, tone: tradeStatusTone(status),
+    quantityLabel: trade.quantityLabel || '成交数量', quantity: trade.quantity ? `${number(trade.quantity)} 股` : '--',
+    priceLabel: trade.priceLabel || '成交均价', price: trade.price != null ? `${money(trade.price)} ${trade.currency || 'CNY'}` : '--',
+  }
+})
 const headerNotice = computed(() => systemRunning.value ? null : {
   id: 'system-interrupted', text: '交易系统当前中断，下单服务暂不可用；已提交订单请以订单状态为准。',
 })
@@ -196,31 +211,7 @@ const orderFilterBar = ref(null)
 const visibleOrderFilterCount = ref(5)
 let orderFilterObserver
 function fitOrderFilters() {
-  const bar = orderFilterBar.value
-  if (!bar) return
-  const style = getComputedStyle(bar)
-  const gap = parseFloat(style.columnGap) || 0
-  const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-  const optional = [...bar.querySelectorAll(':scope > .order-filter-optional')]
-  const widths = optional.map(el => parseFloat(getComputedStyle(el).width))
-  const fixed = [...bar.children].filter(el => el.matches('.order-symbol-filter, .order-filter-required, .filter-query, .el-button.is-link, .table-toolbar-actions'))
-  const fixedWidth = fixed.reduce((sum, el) => {
-    const style = getComputedStyle(el)
-    // 工具栏的 auto 左边距是剩余空间，不能计入固定控件占用。
-    const margins = el.matches('.table-toolbar-actions') ? 0 : (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0)
-    return sum + el.getBoundingClientRect().width + margins
-  }, 0)
-  const more = bar.querySelector('.order-filter-more')
-  const moreWidth = parseFloat(getComputedStyle(more).width)
-  let count = widths.length
-  while (count > 0) {
-    const hasMore = count < widths.length || more.classList.contains('order-filter-more-required')
-    const total = fixedWidth + widths.slice(0, count).reduce((sum, width) => sum + width, 0)
-      + (hasMore ? moreWidth : 0) + gap * (fixed.length + count + Number(hasMore) - 1)
-    if (total <= available) break
-    count--
-  }
-  visibleOrderFilterCount.value = count
+  if (orderFilterBar.value) visibleOrderFilterCount.value = fitFilterBar(orderFilterBar.value)
 }
 watch(orderFilterBar, bar => {
   orderFilterObserver?.disconnect()
@@ -304,25 +295,38 @@ function positionRowsForAccounts(accountIds) {
 const assetSummaryMetrics = computed(() => {
   let marketValueCny = 0
   let floatingProfitCny = 0
+  let realizedProfitCny = 0
+  let hasUnsupportedRealizedProfit = false
   let hasUnsupportedPosition = false
   for (const row of allRows.value) {
     const currency = row.currency || (row.market === 'HK' ? 'HKD' : row.market === 'US' ? 'USD' : 'CNY')
     const fxToCny = demoFxToCny[currency]
+    const realizedProfit = row.dailyRealizedProfit
+    if (Number.isFinite(fxToCny) && Number.isFinite(realizedProfit)) realizedProfitCny += realizedProfit * fxToCny
+    else hasUnsupportedRealizedProfit = true
     const price = Number(row.price), cost = Number(row.cost), quantity = Number(row.qty)
     if (fxToCny === undefined || row.price == null || row.cost == null || row.qty == null || ![price, cost, quantity].every(Number.isFinite)) {
       hasUnsupportedPosition = true
-      break
+      continue
     }
     marketValueCny += price * quantity * fxToCny
     floatingProfitCny += (price - cost) * quantity * fxToCny
   }
   const floatingProfit = hasUnsupportedPosition ? null : Number(floatingProfitCny.toFixed(2))
+  const dailyRealizedProfit = hasUnsupportedRealizedProfit ? null : Number(realizedProfitCny.toFixed(2))
   const availableAmounts = effectiveAccountIds.value.map(id => demoAvailableCnyByAccount[id])
   return [
     { key: 'available', label: '大账户实时可用', value: availableAmounts.every(Number.isFinite) ? Number(availableAmounts.reduce((total, value) => total + value, 0).toFixed(2)) : null },
     { key: 'marketValue', label: '持仓市值', value: hasUnsupportedPosition ? null : Number(marketValueCny.toFixed(2)) },
-    { key: 'floatingProfit', label: '浮动盈亏', value: floatingProfit, tone: floatingProfit > 0 ? 'is-profit' : floatingProfit < 0 ? 'is-loss' : '' },
+    { key: 'dailyRealizedProfit', label: '日内实现盈亏(总)', value: dailyRealizedProfit, signed: true, tone: dailyRealizedProfit > 0 ? 'is-profit' : dailyRealizedProfit < 0 ? 'is-loss' : '' },
+    { key: 'floatingProfit', label: '浮动盈亏', value: floatingProfit, signed: true, tone: floatingProfit > 0 ? 'is-profit' : floatingProfit < 0 ? 'is-loss' : '' },
   ]
+})
+const referenceNav = computed(() => {
+  const balances = effectiveAccountIds.value.map(id => accounts.find(account => account.id === id)?.cash)
+  const floatingPnl = assetSummaryMetrics.value.find(metric => metric.key === 'floatingProfit')?.value
+  if (!balances.every(Number.isFinite) || !Number.isFinite(floatingPnl)) return null
+  return balances.reduce((total, balance) => total + balance, 0) + floatingPnl
 })
 function filterPositionRows(rows) { return rows.filter(p => (!appliedPositionFilters.value.query || `${p.code}${p.name}`.includes(appliedPositionFilters.value.query.trim())) && (appliedPositionFilters.value.positionType === 'ALL' || p.direction === appliedPositionFilters.value.positionType) && (appliedPositionFilters.value.account === 'ALL' || p.account === appliedPositionFilters.value.account) && (appliedPositionFilters.value.accountType === 'ALL' || accountTypeLabel(p.account) === appliedPositionFilters.value.accountType)) }
 const filtered = computed(() => filterPositionRows(allRows.value))
@@ -420,21 +424,10 @@ function showEmergency(message) {
   if (message?.urgent) emergencyMessage.value = message
 }
 function showTransactionToast(message) {
-  if (!message?.trade || transactionToastTimers.has(message.id)) return
-  transactionToasts.value = [...transactionToasts.value, { message, remaining: 8 }]
-  const countdownTimer = window.setInterval(() => {
-    transactionToasts.value = transactionToasts.value.map(toast => toast.message.id === message.id
-      ? { ...toast, remaining: Math.max(0, toast.remaining - 1) }
-      : toast)
-  }, 1000)
-  const dismissTimer = window.setTimeout(() => dismissTransactionToast(message.id), 8000)
-  transactionToastTimers.set(message.id, { countdownTimer, dismissTimer })
-}
-function dismissTransactionToast(id) {
-  const timers = transactionToastTimers.get(id)
-  if (timers) { window.clearInterval(timers.countdownTimer); window.clearTimeout(timers.dismissTimer) }
-  transactionToastTimers.delete(id)
-  transactionToasts.value = transactionToasts.value.filter(toast => toast.message.id !== id)
+  if (!message?.trade) return
+  window.clearTimeout(transactionNoticeTimer)
+  activeTransactionMessage.value = message
+  transactionNoticeTimer = window.setTimeout(() => { activeTransactionMessage.value = null }, 8000)
 }
 function timestampNow() {
   const clock = marketClock()
@@ -511,15 +504,12 @@ function tradeStatusLabel(status) {
   if (status.includes('已报')) return '已报'
   return status.replace(/^(买入|卖出)订单/, '').replace(/^订单已/, '')
 }
-function tradeStatusVisual(status) {
-  const label = tradeStatusLabel(status)
-  if (label.includes('成功')) return { tone: 'success', icon: CircleCheck }
-  if (label.includes('失败')) return { tone: 'rejected', icon: CircleClose }
-  if (label === '全部成交') return { tone: 'success', icon: CircleCheck }
-  if (label === '部分成交') return { tone: 'partial', icon: More }
-  if (label === '撤单') return { tone: 'rejected', icon: CircleClose }
-  if (label === '已报') return { tone: 'reported', icon: CircleCheck }
-  return { tone: 'review', icon: EditPen }
+function tradeStatusTone(label) {
+  if (label.includes('成功') || label === '全部成交') return 'success'
+  if (label.includes('失败') || label === '撤单') return 'rejected'
+  if (label === '部分成交') return 'partial'
+  if (label === '已报') return 'reported'
+  return 'review'
 }
 function publishTransactionMessage({ name, code, status, quantity = null, quantityLabel = '成交数量', price = null, priceLabel = '成交均价', title = '订单状态更新', content = null }) {
   const message = {
@@ -551,8 +541,8 @@ function downloadCsv(filename, header, records) {
   URL.revokeObjectURL(link.href)
 }
 function exportPositions(rows = sortedRows.value) {
-  const header = ['多空方向', '证券代码', '证券名称', '持仓均价', '最新价', '期初数量', '持仓数量', '可用数量', '市值', '占用保证金', '保证金率', '总盈亏', '实现盈亏', '浮动盈亏', '下单账户', '账户类型', '市场', '币种', '订单类型', '执行算法', '下单备注', '交易员备注']
-  const records = rows.map(row => [row.direction, `${row.code}.${row.market}`, row.name, formatPrice(row.cost, row.market), formatPrice(row.price, row.market), number(row.opening), number(row.qty), number(row.available), money(row.value), money(row.marginOccupied), `${row.marginRate}%`, signedMoney(row.totalProfit), signedMoney(row.dailyRealizedProfit), signedMoney(row.floatingProfit), accountLabel(row.account), accountTypeLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.algorithm || '--', row.orderRemark || '--', row.traderRemark || '--'])
+  const header = ['多空方向', '证券代码', '证券名称', '持仓均价', '最新价', '期初数量', '持仓数量', '可用数量', '市值', '占用保证金', '保证金率', '总盈亏', '浮动盈亏', '当日实现盈亏', '下单账户', '账户类型', '市场', '币种', '订单类型', '执行算法', '下单备注', '交易员备注']
+  const records = rows.map(row => [row.direction, `${row.code}.${row.market}`, row.name, formatPrice(row.cost, row.market), formatPrice(row.price, row.market), number(row.opening), number(row.qty), number(row.available), money(row.value), money(row.marginOccupied), `${row.marginRate}%`, signedMoney(row.totalProfit), signedMoney(row.floatingProfit), signedMoney(row.dailyRealizedProfit), accountLabel(row.account), accountTypeLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.algorithm || '--', row.orderRemark || '--', row.traderRemark || '--'])
   downloadCsv('持仓列表.csv', header, records)
 }
 function exportOrders(rows = orders.value) {
@@ -621,7 +611,7 @@ function invertOrderStatuses() { const selected = new Set(orderFilters.value.sta
 function orderRowClassName({ row }) { return row.status === '异常' ? 'order-row-exception' : '' }
 function orderStatusVisual(status) {
   if (status === '异常') return { tone: 'exception', path: 'M8 2.5 14 13H2L8 2.5Zm0 3.5v3m0 2v.5' }
-  if (['部撤', '撤单', '交易取消'].includes(status)) return { tone: 'draft', path: 'M4 4l8 8M12 4 4 12' }
+  if (['部撤', '撤单', '交易取消'].includes(status)) return { tone: 'draft', icon: 'cancel' }
   if (status === '全成') return { tone: 'success', path: 'm3.5 8 2.8 2.8L12.5 5' }
   if (status.includes('部成')) return { tone: 'partial', path: 'M8 3a5 5 0 1 0 5 5H8z' }
   if (status === '已报') return { tone: 'reported', path: 'M8 12V4M5 7l3-3 3 3M4 12v1h8v-1' }
@@ -879,6 +869,7 @@ function acceptAmendOrder(amendment) {
         id: `amend-replacement-${id}`, orderNo: replacementOrderNo,
         account: row.account, accountLabel: row.accountLabel, code: row.code, name: row.name, market: row.market,
         brokerAccountId: amendment.brokerAccountId, brokerAccountLabel: amendment.brokerAccountLabel,
+        executionChannel: amendment.executionChannel ?? row.executionChannel,
         executionType: amendment.executionType, orderType: amendment.executionType === 'highTouch' ? '手工单' : '系统单',
         algorithm: amendment.algorithm, algorithmParams: amendment.algorithmParams, orderRemark: amendment.note, note: amendment.note,
         type: amendment.type, side: amendment.side, openClose: row.openClose, status: '待报',
@@ -896,6 +887,7 @@ function acceptAmendOrder(amendment) {
     return
   }
   row.executionType = amendment.executionType
+  row.executionChannel = amendment.executionChannel ?? row.executionChannel
   row.orderType = amendment.executionType === 'highTouch' ? '手工单' : '系统单'
   row.brokerAccountId = amendment.brokerAccountId
   row.brokerAccountLabel = amendment.brokerAccountLabel
@@ -919,7 +911,7 @@ function acceptAmendOrder(amendment) {
     const nextOrder = enrichOrder({
       id: `amend-chase-${id}`, orderNo: `WT${id}`, account: row.account, code: row.code, name: row.name,
       brokerAccountId: row.brokerAccountId, brokerAccountLabel: row.brokerAccountLabel,
-      executionType: row.executionType, orderType: row.orderType, algorithm: row.algorithm, algorithmParams: row.algorithmParams,
+      executionType: row.executionType, executionChannel: row.executionChannel, orderType: row.orderType, algorithm: row.algorithm, algorithmParams: row.algorithmParams,
       orderRemark: row.orderRemark, note: row.note, type: row.type, side: row.side, openClose: row.openClose,
       status: '待报', attribute: row.attribute, quantity: delta, price: nextPrice, inputAmount: chaseAmount,
       orderValueNumber: chaseAmount ?? delta, orderValue: chaseAmount === null ? `${number(delta)} 股` : `${money(chaseAmount)} CNY`,
@@ -1013,22 +1005,21 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewportWidth)
-  transactionToastTimers.forEach(({ countdownTimer, dismissTimer }) => { window.clearInterval(countdownTimer); window.clearTimeout(dismissTimer) })
-  transactionToastTimers.clear()
+  window.clearTimeout(transactionNoticeTimer)
 })
 const recordTableContext = {
   tradingTimeMode, setTradingTimeMode,
   money, formatPrice, readHistorySource,
   currencyFor, orderActivityHint, orderValueWithUnit, sharesWithUnit,
-  assetUrl, variant, systemRunning, transactionToasts, messageIcon, allAccountsValue, workspace, selectedAccountIds,
+  assetUrl, variant, systemRunning, messageIcon, allAccountsValue, workspace, selectedAccountIds,
   globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey,
   ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder,
   cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark,
   historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating,
   start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol,
-  effectiveAccountIds, filteredGlobalAccounts, instruments, selected, allRows, assetSummaryMetrics, orders, trades, sortedTrades, floatStyle,
+  effectiveAccountIds, filteredGlobalAccounts, instruments, selected, allRows, assetSummaryMetrics, referenceNav, orders, trades, sortedTrades, floatStyle,
   positionRowsForAccounts, ordersForAccounts, tradesForAccounts, sortOrderRows, sortTradeRows,
-  resetTicketLayout, toggleSystemStatus, dismissTransactionToast, accountLabel, accountTypeLabel, marketLabel, tradeStatusLabel, tradeStatusVisual, toggleAssetsVisible,
+  resetTicketLayout, toggleSystemStatus, accountLabel, accountTypeLabel, marketLabel, toggleAssetsVisible,
   updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder,
   cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction,
   openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel, traderPrimaryMenu,
@@ -1045,17 +1036,9 @@ provide(tradingContextKey, recordTableContext)
 </script>
 
 <template>
-  <TradingAppShell :variant="variant" :visible-nav="visibleNav" :overflow-nav="overflowNav" :active-nav="activeNav" :show-header-notice="showHeaderNotice" :system-notice-enabled="systemNoticeEnabled" :system-running="systemRunning" :header-notice="headerNotice" :show-unread-badge="showUnreadBadge" :unread-message-count="unreadMessageCount" :help-center-url="helpCenterUrl" @select-nav="selectProductNav" @open-message-center="openMessageCenter" @dismiss-notice="dismissHeaderNotice" @open-settings="settingsVisible=true" @open-help-center="openHelpCenter" @trigger-demo-toast="triggerDemoTransactionToast">
+  <TradingAppShell :account-name="signedInAccount" @logout="leaveDemoSession()" :variant="variant" :visible-nav="visibleNav" :overflow-nav="overflowNav" :active-nav="activeNav" :show-header-notice="showHeaderNotice" :system-notice-enabled="systemNoticeEnabled" :system-running="systemRunning" :header-notice="headerNotice" :show-unread-badge="showUnreadBadge" :unread-message-count="unreadMessageCount" @select-nav="selectProductNav" @open-message-center="openMessageCenter" @dismiss-notice="dismissHeaderNotice" @open-settings="settingsVisible=true" @open-help-center="openHelpCenter" @trigger-demo-toast="triggerDemoTransactionToast">
     <template #notifications>
-      <aside class="transaction-toast-stack" aria-live="polite" aria-label="订单结果提示">
-        <transition-group name="transaction-toast">
-          <article v-for="toast in transactionToasts" :key="toast.message.id" class="transaction-toast-card">
-            <header><span class="transaction-toast-type"><img :src="messageIcon('消息')" alt="">权益交易 · 订单回报</span><span class="transaction-toast-countdown">{{ toast.remaining }}s 后自动关闭</span><button type="button" :aria-label="`关闭${toast.message.title}`" @click="dismissTransactionToast(toast.message.id)"><el-icon><Close /></el-icon></button></header>
-            <p class="transaction-toast-instrument"><span>{{ toast.message.trade.name }}</span><small>（{{ toast.message.trade.code }}）</small><em :class="`is-${tradeStatusVisual(toast.message.trade.status).tone}`"><el-icon><component :is="tradeStatusVisual(toast.message.trade.status).icon" /></el-icon>{{ tradeStatusLabel(toast.message.trade.status) }}</em></p>
-            <dl class="transaction-toast-metrics"><div><dt>{{ toast.message.trade.quantityLabel || '成交数量' }}</dt><dd>{{ toast.message.trade.quantity ? `${number(toast.message.trade.quantity)} 股` : '--' }}</dd></div><div><dt>{{ toast.message.trade.priceLabel || '成交均价' }}</dt><dd>{{ toast.message.trade.price !== null ? `${money(toast.message.trade.price)} CNY` : '--' }}</dd></div></dl>
-          </article>
-        </transition-group>
-      </aside>
+      <HeaderTransactionNotice :notice="latestTransactionNotice" @open-messages="messageCategory = '消息'; openMessageCenter()" />
     </template>
     <TraderCenterPage v-if="activeNav === '交易员中心'" />
     <OptionsTradingPage v-else-if="activeNav === '期权交易'" />
