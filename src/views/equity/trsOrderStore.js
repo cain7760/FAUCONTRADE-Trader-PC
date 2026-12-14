@@ -119,7 +119,7 @@ export function queueInstructionBinding(order, customerCode) {
     price: order.price == null ? '--' : Number(order.price).toFixed(2),
     quantity: formatQuantity(order.quantity), quantityValue: order.quantity,
     amount: formatAmount(order.inputAmount ?? order.estimate), amountValue: order.inputAmount ?? order.estimate,
-    orderValueMode: isAmount ? 'amount' : 'quantity', remark: order.orderRemark || '由指令录入 0 股转入待绑定成交。',
+    orderValueMode: isAmount ? 'amount' : 'quantity', remark: order.orderRemark || '由指令取消交易转入待绑定成交。',
     dealRecords: [], history: [],
     get systemOrders() {
       const quantity = Number(order.filledQuantity || 0)

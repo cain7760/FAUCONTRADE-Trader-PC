@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { projectInstructionPositions } from './instructionCustomerFeedback.js'
 import { canRecordInstructionDeal, instructionStatusLabel, instructionStatuses } from './instructionStatus.js'
 
 test('指令状态字典按编码显示，且不包含未编码状态', () => {
@@ -30,4 +31,41 @@ test('除废单和撤单外，各状态的系统单和手工单都可打开成�
     assert.equal(canRecordInstructionDeal({ status }), false)
   }
   assert.equal(canRecordInstructionDeal(null), false)
+})
+
+test('取消客户交易覆写指令状态并关闭录入入口', () => {
+  const order = { status: '交易取消', instructionStatusCode: '8' }
+  assert.equal(instructionStatusLabel(order), '取消交易')
+  assert.equal(canRecordInstructionDeal(order), false)
+})
+
+test('更新客户反馈会替换仓位变化，取消反馈后恢复底仓', () => {
+  const base = [{
+    id: 'original', account: 'TZS_T0', code: '000001', market: 'SZ', direction: '多',
+    qty: 500, available: 500, opening: 500, price: 12, cost: 10, marginRate: 10,
+  }]
+  const order = {
+    account: 'TZS_T0', code: '000001', market: 'SZ', side: 'buy', openClose: '开',
+    instructionExecution: { filledQuantity: 200, filledPrice: 11 },
+    customerDealRecords: [{ quantity: 100, price: 11 }],
+  }
+  assert.equal(projectInstructionPositions(base, [order])[0].qty, 600)
+  order.customerDealRecords = [{ quantity: 150, price: 12 }]
+  assert.equal(projectInstructionPositions(base, [order])[0].qty, 650)
+  order.customerDealRecords = []
+  assert.deepEqual(projectInstructionPositions(base, [order]), base)
+  assert.equal(base[0].qty, 500)
+})
+
+test('没有底仓时取消反馈移除该笔新建持仓', () => {
+  const order = {
+    account: 'TZS_T0', code: '000020', market: 'SZ', side: 'sell', openClose: '开', filledPrice: 13.7,
+    instructionExecution: { filledQuantity: 200, filledPrice: 13.7 },
+    customerDealRecords: [{ quantity: 150, price: 13.7 }],
+  }
+  const [position] = projectInstructionPositions([], [order])
+  assert.equal(position.direction, '空')
+  assert.equal(position.qty, 150)
+  order.customerDealRecords = []
+  assert.deepEqual(projectInstructionPositions([], [order]), [])
 })

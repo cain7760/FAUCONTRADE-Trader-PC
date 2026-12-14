@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { money, price as formatPrice } from '../variantData'
-import { currencyFor, customerFrameworkFor, sharesWithUnit } from '../tradingPresentation'
+import { currencyFor, sharesWithUnit } from '../tradingPresentation'
 import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, placedTrsOrders, poolOrders, traderHtOrders } from '../trsOrderStore'
 import TrsCustomerOrderInfo from './TrsCustomerOrderInfo.vue'
 
@@ -30,9 +30,7 @@ const currencyValue = value => value?.replace(/\s*CNY$/, '')
 const customerFields = computed(() => [
   ['客户名', customerSummary.value?.customer],
   ['客户编号', customerCode.value || customerSummary.value?.customerCode],
-  ['客户框架', customerFrameworkFor(customerSummary.value, accountLabel)],
   ['交易账户', customerSummary.value?.account || accountLabel],
-  ['当前总资产(CNY)', currencyValue(customerSummary.value?.assets), true],
   ['账户可用(CNY)', currencyValue(customerSummary.value?.available), true],
 ])
 const customerOrder = computed(() => matchingSource.value ?? ({

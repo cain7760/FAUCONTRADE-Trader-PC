@@ -112,7 +112,7 @@ onMounted(() => {
   resizeObserver.observe(bulkCancelButton.value)
 })
 onBeforeUnmount(() => { stopResize(); resizeObserver?.disconnect() })
-const defaultFilters = () => ({ orderNo: '', symbol: '', side: 'ALL', openClose: 'ALL', status: 'ALL' })
+const defaultFilters = () => ({ orderNo: '', symbol: '', side: 'ALL', openClose: 'ALL', status: 'ALL', orderType: 'ALL' })
 const filters = ref(defaultFilters())
 const appliedFilters = ref(defaultFilters())
 const filterFields = [
@@ -120,13 +120,15 @@ const filterFields = [
   { key: 'symbol', label: '标的物', ariaLabel: '筛选标的物', className: 'instruction-symbol-filter', icon: Search },
   { key: 'side', label: '方向', ariaLabel: '方向筛选', options: [['买', 'buy'], ['卖', 'sell']] },
   { key: 'openClose', label: '开平类型', ariaLabel: '开平类型筛选', options: [['开仓', '开'], ['平仓', '平']] },
-  { key: 'status', label: '状态', ariaLabel: '状态筛选', className: 'order-status-filter', options: [...instructionStatuses.map(([, label]) => [label, label]), ['交易取消', '交易取消']] },
+  { key: 'status', label: '状态', ariaLabel: '状态筛选', className: 'order-status-filter', options: [...instructionStatuses.map(([, label]) => [label, label]), ['取消交易', '取消交易']] },
+  { key: 'orderType', label: '指令类型', ariaLabel: '指令类型筛选', options: [['系统单', '系统单'], ['手工单', '手工单']] },
 ]
 const filteredInstructions = computed(() => instructions.value.filter(row =>
   (!appliedFilters.value.orderNo.trim() || String(row.orderNo || '').toLowerCase().includes(appliedFilters.value.orderNo.trim().toLowerCase()))
   && (!appliedFilters.value.symbol.trim() || `${row.code}${row.name}`.toLowerCase().includes(appliedFilters.value.symbol.trim().toLowerCase()))
   && (appliedFilters.value.side === 'ALL' || row.side === appliedFilters.value.side)
   && (appliedFilters.value.openClose === 'ALL' || row.openClose === appliedFilters.value.openClose)
+  && (appliedFilters.value.orderType === 'ALL' || (row.orderType || (row.executionType === 'highTouch' ? '手工单' : '系统单')) === appliedFilters.value.orderType)
   && (appliedFilters.value.status === 'ALL' || instructionStatusLabel(row) === appliedFilters.value.status)
 ))
 const selectedCancelable = computed(() => {
@@ -179,7 +181,7 @@ const shown = (row, key) => {
 const mainShown = (row, key) => key === 'status' ? instructionStatusLabel(row) : ['quantity', 'filledAmount', 'canceled', 'frozenMargin'].includes(key)
   ? shown(row, key).replace(/\s(?:CNY|HKD|USD)$/, '')
   : shown(row, key)
-const statusVisualAliases = { 废单: '拒单', '待改[部成]': '待改', 改单待审核: '待改', 撤单待审核: '待改' }
+const statusVisualAliases = { 取消交易: '交易取消', 废单: '拒单', '待改[部成]': '待改', 改单待审核: '待改', 撤单待审核: '待改' }
 function statusVisual(status) {
   return props.orderStatusVisual(statusVisualAliases[status] ?? status)
 }
@@ -189,11 +191,13 @@ function mainColumnAlign(key) {
   return numericColumns.has(key) && key !== 'progress' ? 'right' : 'left'
 }
 // 演示数据没有独立委托接口；仅为已经报出的样本生成一条关联委托。
-const instructions = computed(() => props.orders.map(row => ({ ...row, entrustments: row.entrustments || (
-  ['已报', '部成', '完成', '已撤'].includes(row.status)
-    ? [{ ...row, index: 1, status: row.status, entrustNo: row.entrustNo || `${row.orderNo}-01`, filledTime: row.filledTime || '', externalInfo: row.externalInfo || '' }]
-    : []
-) })))
+const instructions = computed(() => props.orders.map(row => {
+  const execution = { ...row, ...row.instructionExecution }
+  const entrustments = row.entrustments || (['已报', '部成', '完成', '已撤', '全成'].includes(execution.status)
+    ? [{ ...execution, index: 1, entrustNo: row.entrustNo || `${row.orderNo}-01`, filledTime: row.filledTime || '', externalInfo: row.externalInfo || '' }]
+    : [])
+  return { ...row, entrustments }
+}))
 watch(filteredInstructions, rows => {
   if (!rows.some(row => row.id === selectedId.value)) selectedId.value = rows[0]?.id ?? null
 }, { immediate: true })
@@ -202,8 +206,9 @@ const submittedDeals = computed(() => {
   const row = selected.value
   if (!row) return []
   if (Array.isArray(row.deals)) return row.deals
-  if (!row.filledQuantity || row.filledPrice == null) return []
-  return [{ ...row, index: 1, entrustNo: row.entrustNo || `${row.orderNo}-01`, filledTime: row.filledTime || '', externalInfo: row.externalInfo || '' }]
+  const execution = row.instructionExecution ?? row
+  if (!execution.filledQuantity || execution.filledPrice == null) return []
+  return [{ ...row, ...execution, index: 1, entrustNo: row.entrustNo || `${row.orderNo}-01`, filledTime: row.filledTime || '', externalInfo: row.externalInfo || '' }]
 })
 const details = computed(() => ({
   entrustments: { rows: selected.value?.entrustments ?? [], emptyText: '暂无申报委托' },
@@ -223,7 +228,7 @@ const detailColumns = computed(() => childTab.value === 'entrustments' ? childCo
         :aria-label="field.ariaLabel" :placeholder="field.label" clearable @keyup.enter="applyFilters" />
       <el-select v-else v-show="index < visibleFilterCount" v-model="filters[field.key]"
         class="order-filter-optional" :class="field.className" :aria-label="field.ariaLabel" popper-class="variant-popper" :offset="2">
-        <el-option :label="field.label" value="ALL" />
+        <el-option :label="field.key === 'orderType' ? '全部' : field.label" value="ALL" />
         <el-option v-for="[label, value] in field.options" :key="value" :label="label" :value="value" />
       </el-select>
     </template>

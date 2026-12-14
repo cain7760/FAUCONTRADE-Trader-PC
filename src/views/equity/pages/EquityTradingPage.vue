@@ -20,10 +20,9 @@ import TradesTable from '../components/TradesTable.vue'
 import InstructionTable from '../components/InstructionTable.vue'
 import InstructionCustomerDealDialog from '../components/InstructionCustomerDealDialog.vue'
 import { canRecordInstructionDeal } from '../instructionStatus.js'
-import { queueInstructionBinding } from '../trsOrderStore.js'
 const instructionDetailHeight = ref(null)
 const { tradingTimeMode, setTradingTimeMode } = inject(tradingContextKey)
-const { assetUrl, variant, systemRunning, allAccountsValue, workspace, selectedAccountIds, globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey, ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder, cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark, historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating, start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol, effectiveAccountIds, filteredGlobalAccounts, fillProgressValue, instruments, selected, allRows, assetSummaryMetrics, referenceNav, orders, trades, positionRowsForAccounts, ordersForAccounts, tradesForAccounts, floatStyle, resetTicketLayout, toggleSystemStatus, accountLabel, marketLabel, toggleAssetsVisible, updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder, cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderStatusVisual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction, openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel } = inject(tradingContextKey)
+const { assetUrl, variant, systemRunning, allAccountsValue, workspace, selectedAccountIds, globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey, ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder, cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark, historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating, start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol, effectiveAccountIds, filteredGlobalAccounts, fillProgressValue, instruments, selected, allRows, assetSummaryMetrics, referenceNav, orders, trades, positionRowsForAccounts, ordersForAccounts, tradesForAccounts, floatStyle, resetTicketLayout, toggleSystemStatus, accountLabel, marketLabel, toggleAssetsVisible, updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder, applyInstructionCustomerFeedback, cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderStatusVisual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction, openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel } = inject(tradingContextKey)
 
 const recordingInstructionId = ref(null)
 const recordingInstruction = computed(() => demoOrders.value.find(order => order.id === recordingInstructionId.value))
@@ -38,20 +37,19 @@ function saveInstructionDeals(records) {
     ElMessage.warning('该指令当前无法录入客户成交。')
     return
   }
-  order.customerDealRecords = records
+  applyInstructionCustomerFeedback(order, records)
   closeInstructionDeal()
-  ElMessage.success('客户成交已保存')
+  ElMessage.success('已反馈客户')
 }
-function queueRecordingInstruction(customerCode) {
+function cancelInstructionTrade(customerCode) {
   const order = recordingInstruction.value
   if (!canRecordInstructionDeal(order)) {
     ElMessage.warning('该指令当前无法录入客户成交。')
     return
   }
-  const added = queueInstructionBinding(order, customerCode)
+  applyInstructionCustomerFeedback(order, [], customerCode)
   closeInstructionDeal()
-  if (added) ElMessage.success('订单已加入交易员中心的待绑定成交')
-  else ElMessage.info('该订单已有成交绑定记录')
+  ElMessage.success('交易已取消')
 }
 
 const tabIds = ['positions', 'instructions', 'orders', 'trades']
@@ -377,11 +375,11 @@ onBeforeUnmount(() => {
       v-if="recordingInstruction"
       :key="recordingInstruction.id"
       :order="recordingInstruction"
-      :fill-progress="fillProgressValue(recordingInstruction)"
+      :fill-progress="fillProgressValue({ ...recordingInstruction, ...recordingInstruction.instructionExecution })"
       :account-label="accountLabel(recordingInstruction.account)"
       @close="closeInstructionDeal"
       @save="saveInstructionDeals"
-      @queue-binding="queueRecordingInstruction"
+      @cancel-trade="cancelInstructionTrade"
     />
     <OrderHistoryDialog v-model="historyVisible" :record="historyRecord" />
     <BaseDialog v-model="convertManualVisible" width="680px" align-center append-to-body class="variant-confirm convert-manual-dialog" title="转为手工单" :close-on-press-escape="false">

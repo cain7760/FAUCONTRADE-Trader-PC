@@ -15,7 +15,8 @@ import { fitFilterBar } from '../../components/trading/fitFilterBar.js'
 import { useDialogShortcuts } from '../../composables/useDialogShortcuts'
 import BaseDialog from '../../components/BaseDialog.vue'
 import PasswordChangeForm from '../../components/auth/PasswordChangeForm.vue'
-import { addManualEquityOrderToPool } from './trsOrderStore'
+import { addManualEquityOrderToPool, issueBindingDealNo, queueInstructionBinding } from './trsOrderStore'
+import { projectInstructionPositions } from './instructionCustomerFeedback.js'
 import { useTraderCenterSession } from './useTraderCenterSession'
 import { tradingContextKey } from './tradingContext'
 import TradingAppShell from '../../layout/TradingAppShell.vue'
@@ -284,7 +285,8 @@ const allPositionRows = computed(() => {
   baseRows.push({ ...zeroAvailablePosition, brokerAccountId: brokerAccounts[0].id, brokerAccountLabel: brokerAccounts[0].name })
   const replacedDemoPositions = demoOrders.value.filter(row => row.status === '交易取消' && row.hasDemoCustomerPosition)
   const syncedKeys = new Set([...syncedHtPositions.value, ...replacedDemoPositions].map(row => `${row.account}:${row.code}`))
-  return [...syncedHtPositions.value, ...baseRows.filter(row => !syncedKeys.has(`${row.account}:${row.code}`))]
+  const positions = [...syncedHtPositions.value, ...baseRows.filter(row => !syncedKeys.has(`${row.account}:${row.code}`))]
+  return projectInstructionPositions(positions, demoOrders.value)
 })
 const allRows = computed(() => allPositionRows.value.filter(row => effectiveAccountIds.value.includes(row.account)))
 function positionRowsForAccounts(accountIds) {
@@ -661,9 +663,43 @@ function acceptOrder(order, { skipHtSync = false } = {}) {
   publishTransactionMessage({ name: order.name, code: order.code, status: '订单已提交', quantity: order.quantity, quantityLabel: '订单数量', title: '订单提交成功' })
 }
 function numericValue(value) { return Number(String(value ?? '').replace(/[^\d.-]/g, '')) || 0 }
+function applyInstructionCustomerFeedback(order, records, customerCode = '') {
+  const execution = order.instructionExecution ?? {
+    status: order.status, filledQuantity: order.filledQuantity, filledPrice: order.filledPrice,
+  }
+  const cancelled = records.length === 0
+  const quantity = records.reduce((total, row) => total + row.quantity, 0)
+  const price = cancelled ? null : records.reduce((total, row) => total + row.price * row.quantity, 0) / quantity
+  if (cancelled && execution.filledQuantity > 0 && execution.filledPrice != null) {
+    queueInstructionBinding({ ...order, ...execution }, customerCode)
+  }
+  if (order.sourceHtOrderId) {
+    const id = `ht-deal-${order.sourceHtOrderId}`
+    if (cancelled) syncedHtPositions.value = syncedHtPositions.value.filter(position => position.id !== id)
+    else {
+      const position = syncedHtPositions.value.find(item => item.id === id)
+      if (position) Object.assign(position, {
+        qty: quantity, available: quantity, cost: price, price,
+        value: quantity * price, valueWan: quantity * price / 10000,
+        marginOccupied: quantity * price * position.marginRate / 100, floatingProfit: 0, totalProfit: 0,
+      })
+    }
+  }
+  const customerDealRecords = records.map(record => ({ ...record, dealNo: record.dealNo || issueBindingDealNo(order) }))
+  Object.assign(order, {
+    instructionExecution: execution, customerDealRecords,
+    status: cancelled ? '交易取消' : '全成',
+    filledQuantity: quantity, filledPrice: price, tradeNo: customerDealRecords[0]?.dealNo,
+    reportQuantity: 0, frozenMargin: 0,
+    feedback: cancelled ? '客户交易已取消。' : '成交已反馈客户。',
+  })
+  publishOrderActivityMessage(order)
+}
+
 function recordHtDealInEquity({ order, deal, quantity, bindingCancelled = false, cancelledDeal = null, keepWorkspace = false }) {
   const id = `ht-deal-${order.id}`
-  const original = order.sourceOrderId ? demoOrders.value.find(item => item.id === order.sourceOrderId) : null
+  const source = order.sourceOrderId ? demoOrders.value.find(item => item.id === order.sourceOrderId) : null
+  const original = order.isInstructionBinding && source?.status === '交易取消' ? null : source
   const existing = original || demoOrders.value.find(item => item.id === id)
   const fullyCancelled = bindingCancelled && quantity <= 0
   const htAccountId = order.account?.split(' ')[0].replace(/^TRS_/, 'TZS_')
@@ -1024,7 +1060,7 @@ const recordTableContext = {
   cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction,
   openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel, traderPrimaryMenu,
   activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol,
-  trsTicketInstruments, openTrsPoolExport, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity, query, positionType, positionAccount, positionAccountType, accountTypes, table,
+  trsTicketInstruments, openTrsPoolExport, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity, applyInstructionCustomerFeedback, query, positionType, positionAccount, positionAccountType, accountTypes, table,
   tableRefreshKey, sortState, positionColumnDefaults, visibleColumnKeys, columnOptions, filtered, sortedRows, applyFilters,
   clearFilters, confirmExport, refreshTable, toggleSort, loadPositionIntoTicket, openClosePosition, openChaseOrder, openOrderHistory,
   orderStatusOptions, orderFilters, orderFilterBar, visibleOrderFilterCount, orderSortState, orderColumnDefaults, orderVisibleColumnKeys, orderColumnOptions,

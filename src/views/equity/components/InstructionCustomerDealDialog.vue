@@ -1,7 +1,6 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import BaseDialog from '../../../components/BaseDialog.vue'
-import { useDialogShortcuts } from '../../../composables/useDialogShortcuts.js'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
 
@@ -10,12 +9,13 @@ const props = defineProps({
   accountLabel: String,
   fillProgress: { type: Number, default: null },
 })
-const emit = defineEmits(['close', 'save', 'queue-binding'])
+const emit = defineEmits(['close', 'save', 'cancel-trade'])
+const cancelVisible = ref(false)
 let nextId = 0
 function entry(record = {}) {
   return {
     id: ++nextId,
-    customerCode: record.customerCode || '',
+    customerCode: record.customerCode ?? props.order.demoAllocationCustomer?.customerCode ?? '',
     dealNo: record.dealNo || '',
     price: record.price ?? (props.order.filledPrice == null ? '' : formatPrice(props.order.filledPrice, props.order.market).replaceAll(',', '')),
     quantity: record.quantity ?? '',
@@ -24,6 +24,7 @@ function entry(record = {}) {
 const records = ref(props.order.customerDealRecords?.length ? props.order.customerDealRecords.map(entry) : [entry()])
 const error = ref('')
 const recordList = ref(null)
+const execution = computed(() => props.order.instructionExecution ?? props.order)
 const fillPercent = computed(() => props.fillProgress == null ? null : Math.round(props.fillProgress * 100))
 async function addRecord() {
   records.value.push(entry())
@@ -42,31 +43,36 @@ function save() {
   }
   const fills = values.filter(row => row.quantity > 0)
   if (!fills.length) {
-    emit('queue-binding', values.find(row => row.customerCode)?.customerCode || '')
+    cancelVisible.value = true
     return
   }
-  if (fills.some(row => !row.customerCode || !row.dealNo || !Number.isFinite(row.price) || row.price <= 0)) {
-    error.value = '请填写客户编号、成交编号和有效价格。'
+  if (fills.some(row => !row.customerCode || !Number.isFinite(row.price) || row.price <= 0)) {
+    error.value = '请填写客户编号和有效价格。'
     return
   }
-  if (fills.reduce((total, row) => total + row.quantity, 0) > Number(props.order.filledQuantity || 0)) {
-    error.value = '分配数量合计不能超过该指令的已成交数量。'
+  const limit = Number(execution.value.filledQuantity || props.order.quantity || 0)
+  if (fills.reduce((total, row) => total + row.quantity, 0) > limit) {
+    error.value = '分配数量合计不能超过该指令可分配的股数。'
     return
   }
   emit('save', fills)
 }
-useDialogShortcuts({ value: true }, { confirm: save, cancel: () => emit('close') })
+function confirmCancel() {
+  const customerCode = props.order.customerDealRecords?.[0]?.customerCode
+    || records.value.find(row => row.customerCode.trim())?.customerCode.trim() || ''
+  emit('cancel-trade', customerCode)
+}
 </script>
 
 <template>
   <BaseDialog :model-value="true" title="录入客户成交" width="min(680px, calc(100vw - 32px))"
-    top="var(--ft-dialog-top)" class="trs-action-dialog instruction-deal-dialog" append-to-body :close-on-press-escape="false"
+    top="var(--ft-dialog-top)" class="trs-action-dialog instruction-deal-dialog" append-to-body :close-on-press-escape="!cancelVisible"
     @update:model-value="visible => { if (!visible) emit('close') }">
     <form id="instruction-deal-form" class="trs-action-dialog-body" @submit.prevent="save">
       <div class="instruction-deal-context">
         <strong class="instruction-deal-id">{{ order.name }} · {{ order.orderNo }}</strong>
         <div class="instruction-deal-fill">
-          <span>已成交 {{ number(order.filledQuantity || 0) }} 股</span>
+          <span>已成交 {{ number(execution.filledQuantity || 0) }} 股</span>
           <span class="instruction-deal-progress">
             成交进度
             <el-progress v-if="fillPercent != null" type="circle" :width="18" :stroke-width="2" :percentage="fillPercent"
@@ -83,11 +89,10 @@ useDialogShortcuts({ value: true }, { confirm: save, cancel: () => emit('close')
       <div class="trs-customer-deal-editor">
         <div ref="recordList" class="instruction-deal-record-list">
           <div class="trs-customer-deal-editor-head" aria-hidden="true">
-            <span>客户编号<i>*</i></span><span>成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量（股）<i>*</i></span><span></span>
+            <span>客户编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量（股）<i>*</i></span><span></span>
           </div>
           <div v-for="(row, index) in records" :key="row.id" class="trs-customer-deal-editor-row instruction-deal-row">
             <el-input v-model="row.customerCode" aria-label="客户编号" placeholder="请输入" />
-            <el-input v-model="row.dealNo" aria-label="成交编号" placeholder="请输入" />
             <el-input v-model="row.price" aria-label="成交价格" placeholder="请输入" inputmode="decimal" />
             <el-input v-model="row.quantity" aria-label="成交数量" placeholder="请输入" inputmode="numeric" />
             <button type="button" class="trs-deal-record-remove" :disabled="records.length === 1"
@@ -96,10 +101,19 @@ useDialogShortcuts({ value: true }, { confirm: save, cancel: () => emit('close')
         </div>
         <p v-if="error" class="trs-action-validation is-error" role="alert">{{ error }}</p>
       </div>
+      <el-button class="instruction-cancel-trade" type="danger" plain @click="cancelVisible = true">取消交易</el-button>
     </form>
     <template #footer>
       <el-button @click="emit('close')">取消[Esc]</el-button>
-      <el-button type="primary" native-type="submit" form="instruction-deal-form">保存[Enter]</el-button>
+      <el-button type="primary" native-type="submit" form="instruction-deal-form">反馈客户</el-button>
+    </template>
+  </BaseDialog>
+  <BaseDialog v-model="cancelVisible" title="取消交易" width="min(460px, calc(100vw - 32px))"
+    class="trs-action-dialog instruction-cancel-confirm" align-center append-to-body :close-on-click-modal="false">
+    <p class="trs-action-dialog-body">是否取消此账户交易信息（已成交部分若不关联至其他客户将簿记在中间账户）</p>
+    <template #footer>
+      <el-button @click="cancelVisible = false">否</el-button>
+      <el-button type="danger" @click="confirmCancel">是</el-button>
     </template>
   </BaseDialog>
 </template>
@@ -161,8 +175,8 @@ useDialogShortcuts({ value: true }, { confirm: save, cancel: () => emit('close')
 }
 .trs-customer-deal-editor {
   padding: 12px 0 0;
-  min-width: 420px;
 }
+.instruction-cancel-trade { margin-top: 12px; }
 .instruction-deal-record-list {
   --entry-heading-height: 18px;
   --entry-row-height: 32px;
@@ -183,7 +197,7 @@ useDialogShortcuts({ value: true }, { confirm: save, cancel: () => emit('close')
 .instruction-deal-record-list .instruction-deal-row { height: var(--entry-row-height); }
 .trs-customer-deal-editor-head,
 .trs-customer-deal-editor-row {
-  grid-template-columns: repeat(4, minmax(0, 1fr)) 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 28px;
   font-size: 12px;
 }
 </style>

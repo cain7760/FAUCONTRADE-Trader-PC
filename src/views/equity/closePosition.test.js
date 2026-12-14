@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parse, compileScript } from '@vue/compiler-sfc'
+import { projectInstructionPositions } from './instructionCustomerFeedback.js'
 import { accounts, brokerAccounts } from './fixtures.js'
 import { variantRows, zeroAvailablePosition } from './variantData.js'
 
@@ -58,7 +59,7 @@ test('腾讯冻结持仓独立于原订单种子，仅出现在自营一号账�
   assert.equal(zeroAvailablePosition.currency, 'HKD')
   const accountId = { value: 'TZS_T0' }
   const context = { accounts, brokerAccounts, variantRows, zeroAvailablePosition, accountId,
-    computed: fn => ({ get value() { return fn() } }), syncedHtPositions: { value: [] }, demoOrders: { value: [] } }
+    computed: fn => ({ get value() { return fn() } }), projectInstructionPositions, syncedHtPositions: { value: [] }, demoOrders: { value: [] } }
   const state = new Function(...Object.keys(context),
     [source('accountPosition'), source('instruments'), source('allPositionRows'), 'return { instruments, allPositionRows }'].join('\n'))(...Object.values(context))
   assert.equal(state.instruments.value.length, 13)
