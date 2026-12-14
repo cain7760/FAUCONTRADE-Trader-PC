@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import BaseDialog from '../../../components/BaseDialog.vue'
+import OutlineActionButton from '../../../components/OutlineActionButton.vue'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
 
@@ -101,10 +102,10 @@ function confirmCancel() {
         </div>
         <p v-if="error" class="trs-action-validation is-error" role="alert">{{ error }}</p>
       </div>
-      <el-button class="instruction-cancel-trade" type="danger" plain @click="cancelVisible = true">取消交易</el-button>
     </form>
     <template #footer>
-      <el-button @click="emit('close')">取消[Esc]</el-button>
+      <el-button @click="emit('close')">关闭</el-button>
+      <OutlineActionButton class="instruction-cancel-trade" type="danger" @click="cancelVisible = true">取消交易</OutlineActionButton>
       <el-button type="primary" native-type="submit" form="instruction-deal-form">反馈客户</el-button>
     </template>
   </BaseDialog>
@@ -176,7 +177,15 @@ function confirmCancel() {
 .trs-customer-deal-editor {
   padding: 12px 0 0;
 }
-.instruction-cancel-trade { margin-top: 12px; }
+.instruction-deal-dialog .instruction-cancel-trade.el-button {
+  --ft-action-color: #e2767c;
+  background: transparent;
+  border-color: var(--ft-action-color);
+  color: var(--ft-action-color);
+}
+.instruction-deal-dialog .instruction-cancel-trade.el-button:hover {
+  background: color-mix(in srgb, var(--ft-action-color) 10%, transparent);
+}
 .instruction-deal-record-list {
   --entry-heading-height: 18px;
   --entry-row-height: 32px;

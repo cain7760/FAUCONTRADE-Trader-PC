@@ -1305,7 +1305,7 @@ async function refreshCustomerAccount() {
               <div>
                 <dl><dt>客户名</dt><dd>{{ customerSummary?.customer || '--' }}</dd></dl>
                 <dl><dt>客户编号</dt><dd>{{ customerSummary?.customerCode || '--' }}</dd></dl>
-                <dl class="trs-customer-framework"><dt>客户框架</dt><dd>{{ customerFrameworkFor(customerSummary) || '--' }}</dd></dl>
+                <dl v-if="!bindingOnly"><dt>客户框架</dt><dd>{{ customerFrameworkFor(customerSummary) || '--' }}</dd></dl>
                 <dl v-if="!bindingOnly"><dt>交易账户</dt><dd>{{ customerSummary?.account || '--' }}</dd></dl>
                 <dl class="trs-customer-asset"><dt>当前总资产(CNY)</dt><dd class="trs-numeric">{{ currencyValue(customerSummary?.assets) || '--' }}</dd></dl>
                 <dl class="trs-customer-asset"><dt>账户可用(CNY)</dt><dd class="trs-numeric">{{ currencyValue(customerSummary?.available) || '--' }}</dd></dl>
@@ -1573,7 +1573,6 @@ async function refreshCustomerAccount() {
 .trs-binding-workspace .trs-customer-summary > div {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.trs-binding-workspace .trs-customer-framework { grid-column: 1 / -1; }
 .trs-binding-workspace .trs-customer-deal-editor,
 .trs-binding-workspace .trs-deal-actions.is-editing { max-width: none; }
 .trs-instrument-overview {
@@ -1609,7 +1608,6 @@ async function refreshCustomerAccount() {
 .trs-binding-workspace .trs-customer-summary > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 10px 12px 12px; min-height: 0; }
 .trs-binding-workspace .trs-customer-summary dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: baseline; gap: 8px; }
 .trs-binding-workspace .trs-customer-summary dt, .trs-binding-workspace .trs-customer-summary dd { margin: 0; }
-.trs-binding-workspace .trs-customer-framework { grid-column: auto; }
 @container (max-width: 900px) {
   .trs-instrument-overview { grid-template-columns: minmax(160px, 1fr) minmax(200px, 1fr); }
 }
@@ -1632,7 +1630,6 @@ async function refreshCustomerAccount() {
   gap: 10px 12px;
 }
 .trs-binding-workspace .trs-customer-summary dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
-.trs-binding-workspace .trs-customer-framework { grid-column: 1 / -1; }
 .trs-binding-workspace .trs-customer-asset dd { font-weight: 600; }
 
 /* 明细表铺满卡片，首列内容与标题保持同一左边距。 */
