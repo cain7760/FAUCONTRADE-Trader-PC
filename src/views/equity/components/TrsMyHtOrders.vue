@@ -19,7 +19,7 @@ import { accounts, positions } from '../fixtures'
 import { tradingContextKey } from '../tradingContext'
 import { customerFrameworkFor } from '../tradingPresentation.js'
 import { normalizeOrderType, orderTypeError } from '../orderMarketRules.js'
-import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, instructionBindingOrders, placedTrsOrders, releaseHtDeal, consumeReleasedHtDeals, issueBindingDealNo } from '../trsOrderStore'
+import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, instructionBindingOrders, releasedBindingOrders, requeueCancelledBinding, placedTrsOrders, releaseHtDeal, consumeReleasedHtDeals, issueBindingDealNo } from '../trsOrderStore'
 
 const props = defineProps({
   exceptionsOnly: Boolean,
@@ -38,7 +38,7 @@ const donePage = ref(1)
 const donePageSize = 10
 const selectedDoneOrders = ref([])
 const doneColumnOptions = props.bindingOnly ? [
-  ['customer', '客户名'], ['customerCode', '客户编号'], ['status', '订单状态'],
+  ['customer', '客户名'], ['customerCode', '客户编号'], ['underlying', '标的物'], ['status', '订单状态'],
   ['account', '交易账户'], ['tradeType', '交易类型'], ['dealNo', '成交编号'],
   ['filledPrice', '成交价格'], ['filledQuantity', '成交数量'], ['orderNo', '订单编号'],
 ] : [
@@ -97,7 +97,7 @@ function dealQuantityLabel(order, price) {
 }
 const customerFrameworkMarkupRate = 0.05
 function completedCustomerDeal(order) {
-  const recordedDeals = order?.dealRecords || []
+  const recordedDeals = order?.cancelledBindingRecords ?? order?.dealRecords ?? []
   if (recordedDeals.length) {
     const quantity = recordedDeals.reduce((total, deal) => total + Number(deal.quantity || 0), 0)
     const amount = recordedDeals.reduce((total, deal) => total + Number(deal.price || 0) * Number(deal.quantity || 0), 0)
@@ -156,7 +156,7 @@ function doneSystemOrderDealQuantity(line) {
   return line.deal?.counterpartyQuantity || formatCompletedDealQuantity(Number(line.quantity) || 0)
 }
 function doneDealNo(order) {
-  return order?.dealRecords?.map(record => String(record.dealNo || '').trim()).filter(Boolean).join('、') || order?.deal?.dealNo || '--'
+  return (order?.cancelledBindingRecords ?? order?.dealRecords)?.map(record => String(record.dealNo || '').trim()).filter(Boolean).join('、') || order?.deal?.dealNo || '--'
 }
 function doneDealPrice(order) {
   const deal = completedCustomerDeal(order)
@@ -340,12 +340,12 @@ function createExceptionDemoFills(order) {
 }
 
 const statusLabel = { orderPending: '下单待处理', orderProcessed: '上手方待反馈', cancelAllocationPending: '撤单待分配', dealAllocationPending: '成交待分配', exceptionPending: '异常待处理' }
-const doneStatusLabel = { approvalPending: '审批中', amendCompleted: '改单完成', amendFailed: '改单失败', feedbackCompleted: '已成交', exceptionClosed: '异常已办', cancelled: '已撤单', rejected: '已拒绝', partialCancelled: '部成撤单' }
+const doneStatusLabel = { approvalPending: '审批中', amendCompleted: '改单完成', amendFailed: '改单失败', feedbackCompleted: '已成交', transactionCancelled: '取消交易', exceptionClosed: '异常已办', cancelled: '已撤单', rejected: '已拒绝', partialCancelled: '部成撤单' }
 const todoStatusValues = Object.keys(statusLabel)
 const doneStatusValues = Object.keys(doneStatusLabel)
 const isDoneAlternative = computed(() => activeView.value === 'doneAlternative')
 const visibleDoneStatuses = computed(() => {
-  if (props.bindingOnly) return { feedbackCompleted: doneStatusLabel.feedbackCompleted }
+  if (props.bindingOnly) return { feedbackCompleted: doneStatusLabel.feedbackCompleted, transactionCancelled: doneStatusLabel.transactionCancelled }
   return props.exceptionsOnly ? { exceptionClosed: doneStatusLabel.exceptionClosed } : doneStatusLabel
 })
 const worklistStatusLabel = computed(() => {
@@ -361,7 +361,7 @@ function toggleAllStatuses() {
 const allOrders = computed(() => [
   ...demoHtOrders.value.filter(order => props.bindingOnly || !order.bindingSample),
   ...claimedHtOrders.value,
-  ...(props.bindingOnly ? instructionBindingOrders.value : []),
+  ...(props.bindingOnly ? [...instructionBindingOrders.value, ...releasedBindingOrders.value] : []),
   ...(props.exceptionsOnly ? demoHtExceptionOrders.value : []),
 ])
 function bindingAccountId(account) { return String(account || '').split(' ')[0].replace(/^TRS_/, 'TZS_') }
@@ -386,9 +386,10 @@ if (props.bindingOnly) {
   watch(() => todoOrders.value.length, count => emit('binding-pending-count', count), { immediate: true })
 }
 const doneOrders = computed(() => props.bindingOnly
-  ? bindingOrders.value.filter(bindingComplete)
+  ? allOrders.value.filter(order => order.status === 'transactionCancelled' || (bindingOrders.value.includes(order) && bindingComplete(order)))
   : allOrders.value.filter(order => props.exceptionsOnly ? order.status === 'exceptionClosed' : doneStatusValues.includes(order.status)))
 function worklistStatus(order) {
+  if (order.status === 'transactionCancelled') return order.status
   return props.bindingOnly ? (bindingComplete(order) ? 'feedbackCompleted' : 'dealAllocationPending') : order.status
 }
 function filledSystemOrders(order) {
@@ -420,11 +421,11 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.clearInterval(closeExceptionTimer))
 const filteredDoneOrders = computed(() => doneOrders.value.filter(order => {
-  const matches = (value, query) => !query || value.toLowerCase().includes(query.trim().toLowerCase())
+  const matches = (value, query) => !query || String(value ?? '').toLowerCase().includes(query.trim().toLowerCase())
   return matches(order.customer, appliedDoneFilters.value.customer)
     && matches(order.customerCode, appliedDoneFilters.value.customerCode)
     && matches(order.orderNo, appliedDoneFilters.value.orderNo)
-    && matches(order.underlying, appliedDoneFilters.value.underlying)
+    && matches(`${order.underlying ?? ''} ${order.code ?? ''}`, appliedDoneFilters.value.underlying)
     && (!appliedDoneFilters.value.status || worklistStatus(order) === appliedDoneFilters.value.status)
 }))
 const doneSort = ref({ key: null, direction: null })
@@ -681,6 +682,9 @@ const pendingReviewRemainder = computed(() => Math.max(0, bindingTotal(customerD
 const dealCancelOrder = ref(null)
 const dealToCancelId = ref(null)
 const cancellableDealRecords = computed(() => dealCancelOrder.value?.dealRecords ?? [])
+const cancellingCompletedBinding = computed(() => props.bindingOnly && activeView.value === 'done'
+  && Boolean(dealCancelOrder.value) && bindingComplete(dealCancelOrder.value))
+const quantityToRequeue = computed(() => formatCompletedDealQuantity(bindingAllocated(dealCancelOrder.value)))
 function canCancelCustomerDeal(order) {
   if (props.exceptionsOnly || !order?.dealRecords?.length) return false
   return props.bindingOnly ? order.status === 'dealAllocationPending' || bindingComplete(order)
@@ -866,6 +870,27 @@ function closeCustomerDealCancel() {
 function confirmCustomerDealCancel() {
   const order = dealCancelOrder.value
   if (!canCancelCustomerDeal(order)) return
+  if (cancellingCompletedBinding.value) {
+    const timestamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+    if (!requeueCancelledBinding(order, filledSystemOrders(order), timestamp)) return
+
+    const total = completedCustomerDeal(order)
+    const releasedQuantity = quantityToRequeue.value
+    const dealNo = doneDealNo(order)
+    order.cancelledBindingRecords = order.dealRecords
+    applyCustomerDealRecords(order, [])
+    order.status = 'transactionCancelled'
+    order.customerDealReleased = true
+    order.processedAt = timestamp
+    appendHistory(order, '取消交易', `${releasedQuantity} 已退回待绑定成交。`, timestamp)
+    emit('deal-recorded', {
+      order, deal: order.deal, quantity: 0, bindingCancelled: true,
+      cancelledDeal: { dealNo, price: total.price, quantity: total.quantity },
+    })
+    closeCustomerDealCancel()
+    ElMessage.success(`交易已取消，${releasedQuantity} 已退回待绑定。`)
+    return
+  }
   const record = order.dealRecords.find(item => item.id === dealToCancelId.value)
   if (!record) return
 
@@ -1438,6 +1463,8 @@ async function refreshCustomerAccount() {
     <BaseDialog :model-value="doneCustomerDealEditVisible" title="更新客户成交信息" width="680px" align-center append-to-body class="trs-action-dialog" @update:model-value="visible => visible ? doneCustomerDealEditVisible = true : closeCustomerDealEditor()"><div class="trs-action-dialog-body"><button type="button" class="trs-deal-add-record" @click="addCustomerDealRecord">新增成交记录</button><div class="trs-customer-deal-editor"><div class="trs-customer-deal-editor-head"><span>成交编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量<i>*</i></span><span aria-hidden="true"></span></div><div v-for="record in customerDealRecords" :key="record.id" class="trs-customer-deal-editor-row"><el-input v-model="record.dealNo" placeholder="请输入" aria-label="成交编号" /><el-input v-model="record.price" inputmode="decimal" placeholder="请输入" aria-label="成交价格" /><el-input v-model="record.quantity" inputmode="decimal" placeholder="请输入" aria-label="成交数量" /><button type="button" class="trs-deal-record-remove" :disabled="customerDealRecords.length === 1" :aria-label="`删除成交记录 ${record.dealNo || ''}`" @click="removeCustomerDealRecord(record.id)">删除</button></div><p v-if="customerDealError" class="trs-action-validation is-error">{{ customerDealError }}</p></div></div><template #footer><el-button v-if="!bindingOnly && canCancelCustomerDeal(customerDealEditingOrder)" type="danger" plain @click="openCustomerDealCancel(customerDealEditingOrder)">取消交易</el-button><el-button @click="closeCustomerDealEditor">取消[Esc]</el-button><el-button type="primary" @click="requestCustomerDealSave">保存[Enter]</el-button></template></BaseDialog>
     <BaseDialog :model-value="Boolean(dealCancelOrder)" title="取消交易" width="460px" align-center append-to-body class="trs-action-dialog" @update:model-value="visible => { if (!visible) closeCustomerDealCancel() }">
       <div v-if="dealCancelOrder" class="trs-action-dialog-body">
+        <p v-if="cancellingCompletedBinding">取消 {{ dealCancelOrder.customer }} 的交易后，原订单保留在已办，{{ quantityToRequeue }} 将退回待绑定。</p>
+        <template v-else>
         <p>解除成交与 {{ dealCancelOrder.customer }} 的绑定后，该笔成交数量将重新可用。</p>
         <p v-if="cancellableDealRecords.length === 1">确认后，对应客户持仓将从所有持仓隐藏，原委托将标记为交易取消。</p>
         <el-radio-group v-model="dealToCancelId" class="trs-deal-cancel-records" aria-label="选择要取消的成交">
@@ -1445,10 +1472,11 @@ async function refreshCustomerAccount() {
             {{ deal.dealNo }} · {{ Number(deal.price).toFixed(2) }} · {{ formatCompletedDealQuantity(deal.quantity) }}
           </el-radio>
         </el-radio-group>
+        </template>
       </div>
       <template #footer>
         <el-button @click="closeCustomerDealCancel">返回</el-button>
-        <el-button type="danger" :disabled="dealToCancelId === null" @click="confirmCustomerDealCancel">确认取消交易</el-button>
+        <el-button type="danger" :disabled="!cancellingCompletedBinding && dealToCancelId === null" @click="confirmCustomerDealCancel">确认取消交易</el-button>
       </template>
     </BaseDialog>
     <BaseDialog v-model="customerDealSaveConfirmVisible" title="确认保存成交信息" width="420px" align-center append-to-body class="trs-action-dialog">

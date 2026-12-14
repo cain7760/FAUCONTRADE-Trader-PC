@@ -27,10 +27,10 @@ const { bindingOnly, pagedDoneOrders, sortState, rowOffset, doneColumnOptions, d
 })
 const visibleDoneColumnKeys = defineModel('visibleDoneColumnKeys', { type: Array })
 const emit = defineEmits(['selection-change', 'history', 'send-email', 'deal-update', 'deal-cancel', 'sort'])
-const rowStatus = row => bindingOnly ? 'feedbackCompleted' : row.status
+const rowStatus = row => bindingOnly && row.status !== 'transactionCancelled' ? 'feedbackCompleted' : row.status
 const identityKeys = ['customer', 'customerCode']
 const numericDealKeys = ['filledPrice', 'filledQuantity']
-const bindingWidths = { customer: 112, customerCode: 108, status: 110, account: 144, tradeType: 80, dealNo: 126,
+const bindingWidths = { customer: 112, customerCode: 108, status: 110, account: 144, tradeType: 80, underlying: 174, dealNo: 126,
   filledPrice: 92, filledQuantity: 96, orderNo: 132 }
 const bindingLabels = computed(() => new Map(doneColumnOptions))
 const bindingIdentityKeys = computed(() => visibleDoneColumnKeys.value.filter(key => identityKeys.includes(key)))
@@ -60,7 +60,11 @@ function bindingDealValue(row, key) {
               <template #default="{ row }">{{ bindingDealValue(row, key) }}</template>
             </el-table-column>
             <el-table-column v-else-if="key === 'status'" prop="status" label="订单状态" :width="bindingWidths.status" align="center" header-align="center">
-              <template #default="{ row }"><span class="order-status is-success">{{ doneStatusLabel[rowStatus(row)] }}</span></template>
+              <template #default="{ row }"><span class="order-status" :class="rowStatus(row) === 'transactionCancelled' ? 'is-draft' : 'is-success'">{{ doneStatusLabel[rowStatus(row)] }}</span></template>
+            </el-table-column>
+            <el-table-column v-else-if="key === 'underlying'" prop="underlying" label="标的物"
+              :min-width="bindingWidths.underlying" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.underlying || '--' }}<span v-if="row.code" class="binding-done-symbol-code"> {{ row.code }}</span></template>
             </el-table-column>
             <el-table-column v-else-if="key === 'dealNo'" prop="dealNo" label="成交编号"
               :width="bindingWidths.dealNo" align="left" header-align="left" show-overflow-tooltip>
@@ -130,6 +134,7 @@ function bindingDealValue(row, key) {
 </template>
 
 <style scoped>
+.binding-done-symbol-code { color: var(--el-text-color-secondary); }
 .binding-done-table :deep(.el-table__header),
 .binding-done-table :deep(.el-table__body) { font-size: inherit; }
 

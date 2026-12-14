@@ -21,6 +21,7 @@ export const poolOrders = ref([
 
 export const demoHtOrders = ref(null)
 export const instructionBindingOrders = ref([])
+export const releasedBindingOrders = ref([])
 export const demoHtExceptionOrders = ref([])
 export const claimedHtOrders = ref([])
 export const placedTrsOrders = ref([])
@@ -29,7 +30,7 @@ export const releasedHtDeals = ref([])
 export function instructionCustomerOrders() {
   return [
     ...claimedHtOrders.value, ...(demoHtOrders.value ?? []), ...demoHtExceptionOrders.value,
-    ...poolOrders.value, ...traderHtOrders.value, ...instructionBindingOrders.value,
+    ...poolOrders.value, ...traderHtOrders.value, ...instructionBindingOrders.value, ...releasedBindingOrders.value,
   ]
 }
 
@@ -43,7 +44,7 @@ let bindingDealSequence = 0
 export function issueBindingDealNo(order) {
   const prefix = `CJ${String(order.orderNo || order.id).replace(/\D/g, '').slice(-8)}`
   const issued = new Set([
-    ...[demoHtOrders, claimedHtOrders, instructionBindingOrders, demoHtExceptionOrders]
+    ...[demoHtOrders, claimedHtOrders, instructionBindingOrders, releasedBindingOrders, demoHtExceptionOrders]
       .flatMap(source => (source.value || []).flatMap(item => (item.dealRecords || []).map(deal => deal.dealNo))),
     ...releasedHtDeals.value.map(deal => deal.dealNo),
   ])
@@ -113,6 +114,31 @@ function formatAmount(value) {
 
 function formatQuantity(value) {
   return `${Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 股`
+}
+
+export function requeueCancelledBinding(order, filledOrders, timestamp) {
+  const id = `binding-release-${order.id}`
+  if (!filledOrders.length || releasedBindingOrders.value.some(item => item.id === id)) return false
+
+  const quantity = filledOrders.reduce((total, line) => total + Number(line.filledQuantity ?? line.quantity), 0)
+  const amount = filledOrders.reduce((total, line) => total + Number(line.filledPrice ?? line.price) * Number(line.filledQuantity ?? line.quantity), 0)
+  if (!Number.isFinite(quantity) || quantity <= 0) return false
+
+  const account = order.bindingSourceCustomer?.account || order.account
+  releasedBindingOrders.value.unshift({
+    id, orderNo: `${order.orderNo}-R`, status: 'dealAllocationPending', isInstructionBinding: true,
+    underlying: order.underlying, code: order.code, direction: order.direction, attribute: order.attribute,
+    standard: order.standard, tradeType: order.tradeType || '新单', account,
+    customer: '--', customerCode: '', price: order.price, quantity: formatQuantity(quantity), quantityValue: quantity,
+    amount: formatAmount(amount), amountValue: amount, orderValueMode: 'quantity', submittedAt: timestamp,
+    remark: `订单 ${order.orderNo} 取消交易，原始成交退回待绑定。`,
+    dealRecords: [],
+    systemOrders: filledOrders.map((line, index) => ({
+      ...line, id: `${id}-system-${index + 1}`, deal: line.deal ? { ...line.deal } : undefined,
+    })),
+    history: [{ label: '退回待绑定', at: timestamp, detail: `原订单 ${order.orderNo} 已取消交易。` }],
+  })
+  return true
 }
 
 export function queueInstructionBinding(order, customerCode) {
