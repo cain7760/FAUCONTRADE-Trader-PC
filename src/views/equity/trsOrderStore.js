@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
 import { accounts, positions } from './fixtures'
 
+export const demoEquityCustomer = Object.freeze({ customer: 'Kevin_292933', customerCode: 'CUS-001024' })
+
 export const poolOrders = ref([
   { id: 'pool-001', customer: 'Kevin_292933', customerCode: 'CUS-001024', account: 'TRS_T0 - 自营一号', tradeType: '新单', standard: '标准', underlying: '平安银行', direction: '买入', attribute: '开仓', price: '11.78', quantity: '100 万', amount: '10,000,000.00 CNY', submittedAt: '2026-09-22 09:36:12', orderNo: 'HT202609220001', status: 'pending', riskTag: 'approved' },
   { id: 'pool-002', customer: 'Olivia_102484', customerCode: 'CUS-001138', account: 'TRS_T0 - 自营一号', tradeType: '新单', standard: '标准', underlying: '晶澳科技', direction: '卖出', attribute: '平仓', price: '6.92', quantity: '80 万', amount: '8,000,000.00 CNY', submittedAt: '2026-09-22 09:41:06', orderNo: 'HT202609220002', status: 'pending' },
@@ -23,6 +25,19 @@ export const demoHtExceptionOrders = ref([])
 export const claimedHtOrders = ref([])
 export const placedTrsOrders = ref([])
 export const releasedHtDeals = ref([])
+
+export function instructionCustomerOrders() {
+  return [
+    ...claimedHtOrders.value, ...(demoHtOrders.value ?? []), ...demoHtExceptionOrders.value,
+    ...poolOrders.value, ...traderHtOrders.value, ...instructionBindingOrders.value,
+  ]
+}
+
+export function findInstructionSourceOrder(order, customerOrders = instructionCustomerOrders()) {
+  const sourceId = order.sourceHtOrderId ?? placedTrsOrders.value.find(item => item.order.id === order.id)?.sourceOrderId
+  return customerOrders.find(item => item.id === sourceId)
+    ?? customerOrders.find(item => item.sourceOrderId === order.id)
+}
 
 let bindingDealSequence = 0
 export function issueBindingDealNo(order) {
@@ -151,8 +166,7 @@ export function addManualEquityOrderToPool(order) {
     id: `equity-manual-${order.id}`,
     sourceOrderId: order.id,
     executionChannel: order.executionChannel,
-    customer: 'Kevin_292933',
-    customerCode: 'CUS-001024',
+    ...demoEquityCustomer,
     customerFramework: order.frameworkName,
     account: account ? `${account.id} - ${account.name}` : (order.account || '--'),
     tradeType: '新单',

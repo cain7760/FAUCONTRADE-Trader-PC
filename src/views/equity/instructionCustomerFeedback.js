@@ -1,5 +1,15 @@
 import { calculatePositionMetrics } from './variantData.js'
 
+export function canSendInstructionConfirmation(order, records) {
+  return order.status !== '交易取消' && order.status !== '取消交易'
+    && records.length > 0
+    && records.every(record => {
+      const price = Number(record.price)
+      const quantity = Number(record.quantity)
+      return Number.isFinite(price) && price > 0 && Number.isFinite(quantity) && quantity > 0
+    })
+}
+
 export function projectInstructionPositions(basePositions, orders) {
   const active = orders.filter(order => order.instructionExecution && !order.sourceHtOrderId && order.customerDealRecords?.length)
   if (!active.length) return basePositions

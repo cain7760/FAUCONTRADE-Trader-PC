@@ -32,7 +32,7 @@ const columnDefaults = columns.map(([key]) => key)
 const visibleColumnKeys = ref([...columnDefaults])
 const visibleColumns = computed(() => visibleColumnKeys.value.map(key => columns.find(column => column[0] === key)).filter(Boolean))
 const childColumns = [
-  ['index', '序号', 48], ['code', '标的代码', 84], ['name', '标的名称', 88], ['side', '买卖', 62],
+  ['index', '序号', 60], ['code', '标的代码', 84], ['name', '标的名称', 88], ['side', '买卖', 62],
   ['status', '委托状态', 80], ['price', '委托限价', 82], ['quantity', '委托数量', 94],
   ['filledPrice', '成交均价', 82], ['filledQuantity', '成交数量', 94], ['filledAmount', '成交金额', 112],
   ['canceledQuantity', '撤单数量', 94], ['attribute', '委托属性', 80], ['orderTime', '下单时间', 150],
@@ -41,7 +41,7 @@ const childColumns = [
   ['feedback', '反馈信息', 138], ['externalInfo', '上手方备注', 120], ['openClose', '开平', 62],
 ]
 const dealColumns = [
-  ['index', '序号', 48], ['code', '标的代码', 84], ['name', '标的名称', 88], ['side', '买卖', 62],
+  ['index', '序号', 60], ['code', '标的代码', 84], ['name', '标的名称', 88], ['side', '买卖', 62],
   ['filledPrice', '成交均价', 82], ['filledQuantity', '成交数量', 94], ['filledAmount', '成交金额', 112],
   ['filledTime', '成交时间', 150], ['orderTime', '下单时间', 150], ['orderNo', '订单编号', 138],
   ['tradeNo', '成交编号', 138], ['entrustNo', '委托编号', 138], ['attribute', '委托方式', 80],

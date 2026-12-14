@@ -1,7 +1,12 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Plus } from '@element-plus/icons-vue'
 import BaseDialog from '../../../components/BaseDialog.vue'
 import CancelOrderIcon from '../../../components/trading/CancelOrderIcon.vue'
+import TradingTable from '../../../components/trading/TradingTable.vue'
+import { findInstructionSourceOrder } from '../trsOrderStore'
+import { canSendInstructionConfirmation } from '../instructionCustomerFeedback.js'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
 
@@ -12,20 +17,46 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'save', 'cancel-trade'])
 const cancelVisible = ref(false)
+const allocationCustomer = ref('')
+const defaultCustomerCode = computed(() => {
+  const savedCodes = new Set((props.order.customerDealRecords ?? []).map(record => record.customerCode).filter(Boolean))
+  return allocationCustomer.value || props.order.customerCode || findInstructionSourceOrder(props.order)?.customerCode
+    || props.order.demoAllocationCustomer?.customerCode || (savedCodes.size === 1 ? [...savedCodes][0] : '')
+})
 let nextId = 0
 function entry(record = {}) {
   return {
     id: ++nextId,
-    customerCode: record.customerCode ?? props.order.demoAllocationCustomer?.customerCode ?? '',
+    customerCode: record.customerCode || defaultCustomerCode.value,
     dealNo: record.dealNo || '',
     price: record.price ?? (props.order.filledPrice == null ? '' : formatPrice(props.order.filledPrice, props.order.market).replaceAll(',', '')),
     quantity: record.quantity ?? '',
   }
 }
 const records = ref(props.order.customerDealRecords?.length ? props.order.customerDealRecords.map(entry) : [entry()])
+const canSendConfirmationEmail = computed(() => canSendInstructionConfirmation(props.order, records.value))
+function sendConfirmationEmail() {
+  if (canSendConfirmationEmail.value) ElMessage.success('已模拟发送交易确认邮件。')
+}
 const error = ref('')
 const recordList = ref(null)
 const execution = computed(() => props.order.instructionExecution ?? props.order)
+const isSystemOrder = computed(() => props.order.orderType
+  ? props.order.orderType === '系统单'
+  : props.order.executionType !== 'highTouch')
+const systemDeals = computed(() => {
+  const { order } = props
+  const sourceDeals = order.deals ?? [execution.value]
+  return sourceDeals.filter(deal => deal.filledQuantity > 0 && deal.filledPrice != null).map(deal => ({
+    code: order.code,
+    name: order.name,
+    instructionPrice: order.price == null ? '市价' : formatPrice(order.price, order.market),
+    side: order.side === 'sell' ? '卖出' : '买入',
+    instructionQuantity: number(order.quantity || 0),
+    filledPrice: formatPrice(deal.filledPrice, order.market),
+    filledQuantity: number(deal.filledQuantity),
+  }))
+})
 const fillPercent = computed(() => props.fillProgress == null ? null : Math.round(props.fillProgress * 100))
 async function addRecord() {
   records.value.push(entry())
@@ -35,7 +66,7 @@ async function addRecord() {
 function save() {
   error.value = ''
   const values = records.value.map(({ customerCode, dealNo, price, quantity }) => ({
-    customerCode: customerCode.trim(), dealNo: dealNo.trim(), price: Number(price),
+    customerCode: String(customerCode || defaultCustomerCode.value).trim(), dealNo: dealNo.trim(), price: Number(price),
     quantity: String(quantity ?? '').trim() === '' ? null : Number(quantity),
   }))
   if (values.some(row => !Number.isSafeInteger(row.quantity) || row.quantity < 0)) {
@@ -47,8 +78,8 @@ function save() {
     cancelVisible.value = true
     return
   }
-  if (fills.some(row => !row.customerCode || !Number.isFinite(row.price) || row.price <= 0)) {
-    error.value = '请填写客户编号和有效价格。'
+  if (fills.some(row => !Number.isFinite(row.price) || row.price <= 0)) {
+    error.value = '请填写有效的成交价格。'
     return
   }
   const limit = Number(execution.value.filledQuantity || props.order.quantity || 0)
@@ -60,7 +91,7 @@ function save() {
 }
 function confirmCancel() {
   const customerCode = props.order.customerDealRecords?.[0]?.customerCode
-    || records.value.find(row => row.customerCode.trim())?.customerCode.trim() || ''
+    || defaultCustomerCode.value
   emit('cancel-trade', customerCode)
 }
 </script>
@@ -82,23 +113,25 @@ function confirmCancel() {
           </span>
         </div>
       </div>
-      <InstructionCustomerContext class="instruction-deal-customer-context" :order="order" :account-label="accountLabel" />
+      <InstructionCustomerContext v-model:allocation-customer="allocationCustomer" class="instruction-deal-customer-context"
+        :order="order" :account-label="accountLabel" />
       <div class="instruction-deal-entry-heading">
         <h3>录入成交</h3>
         <div class="instruction-deal-entry-actions">
           <button type="button" class="instruction-cancel-trade" @click="cancelVisible = true">
             <CancelOrderIcon />取消交易
           </button>
-          <button type="button" class="trs-deal-add-record" @click="addRecord">新增成交记录</button>
+          <button type="button" class="trs-deal-add-record" @click="addRecord">
+            <el-icon aria-hidden="true"><Plus /></el-icon>新增成交记录
+          </button>
         </div>
       </div>
       <div class="trs-customer-deal-editor">
         <div ref="recordList" class="instruction-deal-record-list">
           <div class="trs-customer-deal-editor-head" aria-hidden="true">
-            <span>客户编号<i>*</i></span><span>成交价格<i>*</i></span><span>成交数量（股）<i>*</i></span><span></span>
+            <span><i>*</i>成交价格</span><span><i>*</i>成交数量（股）</span><span></span>
           </div>
           <div v-for="(row, index) in records" :key="row.id" class="trs-customer-deal-editor-row instruction-deal-row">
-            <el-input v-model="row.customerCode" aria-label="客户编号" placeholder="请输入" />
             <el-input v-model="row.price" aria-label="成交价格" placeholder="请输入" inputmode="decimal" />
             <el-input v-model="row.quantity" aria-label="成交数量" placeholder="请输入" inputmode="numeric" />
             <button type="button" class="trs-deal-record-remove" :disabled="records.length === 1"
@@ -107,18 +140,31 @@ function confirmCancel() {
         </div>
         <p v-if="error" class="trs-action-validation is-error" role="alert">{{ error }}</p>
       </div>
+      <section v-if="isSystemOrder" class="instruction-system-deal" aria-label="成交明细">
+        <h3>成交明细</h3>
+        <TradingTable :data="systemDeals" :max-height="164" size="small" empty-text="暂无系统成交">
+          <el-table-column prop="code" label="标的代码" min-width="80" />
+          <el-table-column prop="name" label="简称" min-width="90" show-overflow-tooltip />
+          <el-table-column prop="instructionPrice" label="指令价格" min-width="80" align="right" />
+          <el-table-column prop="side" label="方向" min-width="56" />
+          <el-table-column prop="instructionQuantity" label="指令数量" min-width="80" align="right" />
+          <el-table-column prop="filledPrice" label="成交均价" min-width="80" align="right" />
+          <el-table-column prop="filledQuantity" label="成交数量" min-width="80" align="right" />
+        </TradingTable>
+      </section>
     </form>
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
+      <el-button :disabled="!canSendConfirmationEmail" @click="sendConfirmationEmail">发送交易确认邮件</el-button>
       <el-button type="primary" native-type="submit" form="instruction-deal-form">反馈客户</el-button>
     </template>
   </BaseDialog>
-  <BaseDialog v-model="cancelVisible" title="取消交易" width="min(460px, calc(100vw - 32px))"
-    class="trs-action-dialog instruction-cancel-confirm" align-center append-to-body :close-on-click-modal="false">
-    <p class="trs-action-dialog-body">是否取消此账户交易信息（已成交部分若不关联至其他客户将簿记在中间账户）</p>
+  <BaseDialog v-model="cancelVisible" title="取消交易" width="min(360px, calc(100vw - 32px))"
+    class="variant-confirm bulk-cancel-dialog instruction-cancel-confirm" align-center append-to-body :close-on-click-modal="false">
+    <p>是否取消此账户交易信息（已成交部分若不关联至其他客户将簿记在中间账户）</p>
     <template #footer>
       <el-button @click="cancelVisible = false">否</el-button>
-      <el-button type="danger" @click="confirmCancel">是</el-button>
+      <el-button type="primary" @click="confirmCancel">是</el-button>
     </template>
   </BaseDialog>
 </template>
@@ -173,7 +219,8 @@ function confirmCancel() {
   justify-content: space-between;
   gap: 8px;
 }
-.instruction-deal-entry-heading h3 {
+.instruction-deal-entry-heading h3,
+.instruction-system-deal h3 {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -181,25 +228,33 @@ function confirmCancel() {
 .trs-customer-deal-editor {
   padding: 12px 0 0;
 }
+.instruction-system-deal {
+  min-width: 0;
+  margin-top: 14px;
+}
+.instruction-system-deal h3 { margin-bottom: 8px; }
+.instruction-system-deal .trading-table { border: 1px solid var(--el-border-color-lighter); }
+.instruction-deal-record-list .trs-customer-deal-editor-head i { margin: 0 4px 0 0; }
 .instruction-deal-entry-actions {
   display: flex;
   align-items: center;
   gap: 16px;
 }
-.instruction-cancel-trade {
+.instruction-deal-entry-actions > button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.instruction-deal-entry-actions svg { width: 13px; height: 13px; }
+.instruction-cancel-trade {
   padding: 0;
   border: 0;
   background: transparent;
   color: #e2767c;
-  font: inherit;
-  font-size: 11px;
-  white-space: nowrap;
   cursor: pointer;
 }
-.instruction-cancel-trade svg { width: 13px; height: 13px; }
 .instruction-cancel-trade:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -224,7 +279,7 @@ function confirmCancel() {
 .instruction-deal-record-list .instruction-deal-row { height: var(--entry-row-height); }
 .trs-customer-deal-editor-head,
 .trs-customer-deal-editor-row {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) 28px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px;
   font-size: 12px;
 }
 </style>

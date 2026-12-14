@@ -15,7 +15,7 @@ import { fitFilterBar } from '../../components/trading/fitFilterBar.js'
 import { useDialogShortcuts } from '../../composables/useDialogShortcuts'
 import BaseDialog from '../../components/BaseDialog.vue'
 import PasswordChangeForm from '../../components/auth/PasswordChangeForm.vue'
-import { addManualEquityOrderToPool, issueBindingDealNo, queueInstructionBinding } from './trsOrderStore'
+import { addManualEquityOrderToPool, demoEquityCustomer, issueBindingDealNo, queueInstructionBinding } from './trsOrderStore'
 import { projectInstructionPositions } from './instructionCustomerFeedback.js'
 import { useTraderCenterSession } from './useTraderCenterSession'
 import { tradingContextKey } from './tradingContext'
@@ -203,7 +203,12 @@ const demoOrders = ref(demoOrderStatuses.map((status, index) => {
     marginRate: 40, feedback: status === '拒单' ? '订单已被拒绝' : filledQuantity ? status === '全成' ? '全部成交回报已接收。' : '部分成交回报已接收，剩余数量继续挂单。' : '',
     market: instrument.market, orderTime: `${demoOrderDate} 09:${String(30 + index).padStart(2, '0')}:00`,
   }
-  return { ...order, ...demoInstructionDetails(order), demoAllocationCustomer: demoAllocationCustomers[order.id] }
+  const customerNumber = String(index + 1).padStart(3, '0')
+  const demoAllocationCustomer = demoAllocationCustomers[order.id] ?? {
+    customer: `演示客户 ${customerNumber}`,
+    customerCode: `CUS-DEMO-${customerNumber}`,
+  }
+  return { ...order, ...demoInstructionDetails(order), demoAllocationCustomer }
 }))
 const syncedHtPositions = ref([])
 const syncOrderClose = useOrderSessionExpiry(demoOrders, { demoMode: tradingTimeMode, onTick: processLunchOperations })
@@ -440,6 +445,7 @@ function enrichOrder(order) {
   return {
     ...order,
     source: order.source ?? channelSources.trader,
+    demoAllocationCustomer: order.demoAllocationCustomer ?? demoEquityCustomer,
     status: order.status || '待报', market: order.market || instrument?.market || 'SZ', orderTime: order.orderTime || timestampNow(),
     marginRate: order.marginRate ?? 40, frozenMargin: order.frozenMargin ?? (order.estimate || 0) * .4,
     canceledQuantity: order.canceledQuantity || 0, canceledAmount: order.canceledAmount || 0,
@@ -903,6 +909,7 @@ function acceptAmendOrder(amendment) {
       const replacementAmount = amendment.inputAmount === null ? null : replacementQuantity * referencePrice
       const replacementOrder = enrichOrder({
         id: `amend-replacement-${id}`, orderNo: replacementOrderNo,
+        demoAllocationCustomer: row.demoAllocationCustomer,
         account: row.account, accountLabel: row.accountLabel, code: row.code, name: row.name, market: row.market,
         brokerAccountId: amendment.brokerAccountId, brokerAccountLabel: amendment.brokerAccountLabel,
         executionChannel: amendment.executionChannel ?? row.executionChannel,
@@ -945,7 +952,7 @@ function acceptAmendOrder(amendment) {
     const id = Date.now()
     const chaseAmount = amendment.inputAmount === null ? null : delta * referencePrice
     const nextOrder = enrichOrder({
-      id: `amend-chase-${id}`, orderNo: `WT${id}`, account: row.account, code: row.code, name: row.name,
+      id: `amend-chase-${id}`, orderNo: `WT${id}`, demoAllocationCustomer: row.demoAllocationCustomer, account: row.account, code: row.code, name: row.name,
       brokerAccountId: row.brokerAccountId, brokerAccountLabel: row.brokerAccountLabel,
       executionType: row.executionType, executionChannel: row.executionChannel, orderType: row.orderType, algorithm: row.algorithm, algorithmParams: row.algorithmParams,
       orderRemark: row.orderRemark, note: row.note, type: row.type, side: row.side, openClose: row.openClose,

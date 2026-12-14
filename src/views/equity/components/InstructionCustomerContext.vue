@@ -1,35 +1,32 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { money, price as formatPrice } from '../variantData'
 import { currencyFor, sharesWithUnit } from '../tradingPresentation'
-import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, placedTrsOrders, poolOrders, traderHtOrders } from '../trsOrderStore'
+import { findInstructionSourceOrder, instructionCustomerOrders } from '../trsOrderStore'
 import TrsCustomerOrderInfo from './TrsCustomerOrderInfo.vue'
 
 const { order, accountLabel } = defineProps({
   order: { type: Object, required: true },
   accountLabel: String,
 })
-const chosenCustomer = ref('')
-const htOrders = computed(() => [
-  ...claimedHtOrders.value, ...(demoHtOrders.value ?? []),
-  ...demoHtExceptionOrders.value, ...poolOrders.value, ...traderHtOrders.value,
-])
-const sourceOrder = computed(() => {
-  const sourceId = order.sourceHtOrderId ?? placedTrsOrders.value.find(item => item.order.id === order.id)?.sourceOrderId
-  return htOrders.value.find(item => item.id === sourceId || item.sourceOrderId === order.id)
-})
+const chosenCustomer = defineModel('allocationCustomer', { type: String, default: '' })
+const htOrders = computed(instructionCustomerOrders)
+const sourceOrder = computed(() => findInstructionSourceOrder(order, htOrders.value))
 const allocations = computed(() => order.customerDealRecords ?? [])
 const customerCodes = computed(() => [...new Set(allocations.value.map(record => record.customerCode).filter(Boolean))])
 const customerCode = computed(() => customerCodes.value.includes(chosenCustomer.value) ? chosenCustomer.value
-  : customerCodes.value[0] || sourceOrder.value?.customerCode || '')
+  : customerCodes.value[0] || order.customerCode || sourceOrder.value?.customerCode || order.demoAllocationCustomer?.customerCode || '')
 const matchingSource = computed(() => sourceOrder.value?.customerCode === customerCode.value ? sourceOrder.value : null)
-const customer = computed(() => matchingSource.value || htOrders.value.find(item => item.customerCode === customerCode.value))
-const customerSummary = computed(() => customer.value
-  ?? (!customerCode.value && !sourceOrder.value ? order.demoAllocationCustomer : null))
+function customerForCode(code) {
+  if (!code) return null
+  if (sourceOrder.value?.customerCode === code) return sourceOrder.value
+  if (order.demoAllocationCustomer?.customerCode === code) return order.demoAllocationCustomer
+  return htOrders.value.find(item => item.customerCode === code)
+}
+const customerSummary = computed(() => customerForCode(customerCode.value))
 const currencyValue = value => value?.replace(/\s*CNY$/, '')
 const customerFields = computed(() => [
   ['客户名', customerSummary.value?.customer],
-  ['客户编号', customerCode.value || customerSummary.value?.customerCode],
   ['交易账户', customerSummary.value?.account || accountLabel],
   ['账户可用(CNY)', currencyValue(customerSummary.value?.available), true],
 ])
@@ -54,7 +51,7 @@ const amountOrder = computed(() => matchingSource.value ? matchingSource.value.o
         <h3>客户及下单信息</h3>
         <el-select v-if="customerCodes.length > 1" :model-value="customerCode" class="allocation-customer-select" size="small"
           aria-label="查看分配客户" @change="chosenCustomer = $event">
-          <el-option v-for="code in customerCodes" :key="code" :label="code" :value="code" />
+          <el-option v-for="(code, index) in customerCodes" :key="code" :label="customerForCode(code)?.customer || `客户 ${index + 1}`" :value="code" />
         </el-select>
       </header>
     </section>
@@ -68,7 +65,8 @@ const amountOrder = computed(() => matchingSource.value ? matchingSource.value.o
                 <tr v-for="row in Math.ceil(customerFields.length / 2)" :key="row">
                   <template v-for="[label, value, numeric] in customerFields.slice((row - 1) * 2, row * 2)" :key="label">
                     <th>{{ label }}</th>
-                    <td :class="{ 'trs-numeric': numeric }">{{ value || '--' }}</td>
+                    <td :class="{ 'trs-numeric': numeric }"
+                      :colspan="row * 2 > customerFields.length ? 3 : undefined">{{ value || '--' }}</td>
                   </template>
                 </tr>
               </tbody>
