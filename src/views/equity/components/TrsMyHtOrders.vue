@@ -256,8 +256,11 @@ if (!demoHtOrders.value) demoHtOrders.value = [
   { id: 'trs-011', underlying: '中证红利低波指数收益互换', code: 'H30269.CSI', customer: '铭泰基金', orderNo: 'HT202609210026', standard: '非标', status: 'rejected', account: 'TRS_T0 - 自营一号', direction: '买入', attribute: '开仓', price: '9,588.40', quantity: '35 万', amount: '3,500,000.00 CNY', submittedAt: '2026-09-21 14:22:17', remark: '上手方拒绝该笔委托。', customerCode: 'CUS-001845', assets: '89,670,000.00 CNY', available: '24,960,000.00 CNY' },
   { id: 'trs-012', underlying: '中证新能源指数收益互换', code: '930997.CSI', customer: '鸿远私募', orderNo: 'HT202609210025', standard: '标准', status: 'partialCancelled', account: 'TRS_T2 - 自营三号', direction: '卖出', attribute: '平仓', price: '2,201.08', quantity: '65 万', amount: '6,500,000.00 CNY', submittedAt: '2026-09-21 13:56:40', remark: '部分成交后撤销剩余数量。', customerCode: 'CUS-002011', assets: '134,780,000.00 CNY', available: '40,130,000.00 CNY' },
   { id: 'trs-013', underlying: '中证全指医药指数收益互换', code: '932154.CSI', customer: '同益资产', orderNo: 'HT202609210024', standard: '非标', status: 'feedbackCompleted', account: 'TRS_T1 - 自营二号', direction: '买入', attribute: '开仓', price: '7,842.19', quantity: '28 万', amount: '2,800,000.00 CNY', submittedAt: '2026-09-21 13:18:55', remark: '已同步客户最终成交价格。', customerCode: 'CUS-002196', assets: '72,360,000.00 CNY', available: '19,840,000.00 CNY' },
+  { id: 'trs-binding-demo-1', bindingSample: true, underlying: '平安银行', code: '000001.SZ', customer: 'Kevin_292933', customerCode: 'CUS-001024', account: 'TRS_T0 - 自营一号', orderNo: 'HT202609220021', standard: '标准', status: 'dealAllocationPending', direction: '买入', attribute: '开仓', price: '11.78', quantity: '120,000 股', amount: '1,413,600.00 CNY', submittedAt: '2026-09-22 10:20:12', assets: '128,560,000.00 CNY', available: '46,250,000.00 CNY' },
+  { id: 'trs-binding-demo-2', bindingSample: true, underlying: '宁德时代', code: '300750.SZ', customer: 'Lucas_857340', customerCode: 'CUS-002451', account: 'TRS_T2 - 自营三号', orderNo: 'HT202609220022', standard: '标准', status: 'dealAllocationPending', direction: '卖出', attribute: '平仓', price: '186.32', quantity: '45,000 股', initialCustomerDealQuantity: 20000, amount: '8,384,400.00 CNY', submittedAt: '2026-09-22 10:22:16', assets: '225,600,000.00 CNY', available: '86,210,000.00 CNY' },
+  { id: 'trs-binding-demo-3', bindingSample: true, underlying: '比亚迪', code: '002594.SZ', customer: 'Ava_774209', customerCode: 'CUS-002084', account: 'TRS_T0 - 自营一号', orderNo: 'HT202609220023', standard: '标准', status: 'dealAllocationPending', direction: '买入', attribute: '开仓', price: '245.80', quantity: '32,000 股', initialCustomerDealQuantity: 8000, amount: '7,865,600.00 CNY', submittedAt: '2026-09-22 10:24:28', assets: '142,680,000.00 CNY', available: '38,990,000.00 CNY' },
 ].map((order, index) => {
-  const normalizedOrder = {
+  const normalizedOrder = order.bindingSample ? order : {
     ...order,
     customer: customerNames[index],
     ...(order.id === 'trs-004' ? {} : heldUnderlyings[index % heldUnderlyings.length]),
@@ -353,7 +356,7 @@ function toggleAllStatuses() {
   statusFilter.value = allStatusesSelected.value ? [] : [...worklistStatusValues.value]
 }
 const allOrders = computed(() => [
-  ...demoHtOrders.value,
+  ...demoHtOrders.value.filter(order => props.bindingOnly || !order.bindingSample),
   ...claimedHtOrders.value,
   ...(props.bindingOnly ? instructionBindingOrders.value : []),
   ...(props.exceptionsOnly ? demoHtExceptionOrders.value : []),
@@ -1245,7 +1248,10 @@ async function refreshCustomerAccount() {
                   <span class="trs-binding-order-code" :title="order.code">{{ order.code }}</span>
                 </span>
                 <span class="trs-binding-order-customer" :title="order.customer"><span>客户名</span><b>{{ order.customer }}</b></span>
-                <span v-if="!bindingTotal(order)" class="trs-status-tag pending-source-label">等待原始成交</span>
+                <span v-if="bindingTotal(order)" class="trs-binding-order-quantity">
+                  <span>待绑定</span><b>{{ formatCompletedDealQuantity(Math.max(0, bindingTotal(order) - bindingAllocated(order))) }}</b>
+                </span>
+                <span v-else class="trs-status-tag pending-source-label">等待原始成交</span>
               </template>
               <template v-else>
                 <span class="trs-index-underlying">
@@ -1615,7 +1621,38 @@ async function refreshCustomerAccount() {
   .trs-instrument-overview { grid-template-columns: minmax(0, 1fr); }
 }
 
-.trs-order-index-list > .trs-binding-order-card { gap: 8px; padding: 10px; min-height: 0; }
+.trs-binding-workspace .trs-order-index-list > .trs-binding-order-card {
+  gap: 7px;
+  min-height: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 5px;
+}
+.trs-binding-workspace .trs-order-index-list > .trs-binding-order-card[aria-current="true"] {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 12%, var(--el-bg-color));
+  box-shadow: none;
+}
+.trs-binding-order-card[aria-current="true"] .trs-binding-order-title b {
+  color: var(--el-color-primary-light-3);
+}
+.trs-binding-order-quantity {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+.trs-binding-order-quantity b {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.trs-binding-order-card[aria-current="true"] .trs-binding-order-quantity b {
+  color: var(--el-color-primary-light-3);
+}
 .trs-binding-order-customer { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .trs-binding-order-customer > span { flex: none; color: var(--el-text-color-secondary); }
 .trs-order-index-list .trs-binding-order-customer > b {

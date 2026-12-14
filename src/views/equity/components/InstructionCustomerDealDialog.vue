@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import BaseDialog from '../../../components/BaseDialog.vue'
-import OutlineActionButton from '../../../components/OutlineActionButton.vue'
+import CancelOrderIcon from '../../../components/trading/CancelOrderIcon.vue'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
 
@@ -85,7 +85,12 @@ function confirmCancel() {
       <InstructionCustomerContext class="instruction-deal-customer-context" :order="order" :account-label="accountLabel" />
       <div class="instruction-deal-entry-heading">
         <h3>录入成交</h3>
-        <button type="button" class="trs-deal-add-record" @click="addRecord">新增成交记录</button>
+        <div class="instruction-deal-entry-actions">
+          <button type="button" class="instruction-cancel-trade" @click="cancelVisible = true">
+            <CancelOrderIcon />取消交易
+          </button>
+          <button type="button" class="trs-deal-add-record" @click="addRecord">新增成交记录</button>
+        </div>
       </div>
       <div class="trs-customer-deal-editor">
         <div ref="recordList" class="instruction-deal-record-list">
@@ -105,7 +110,6 @@ function confirmCancel() {
     </form>
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
-      <OutlineActionButton class="instruction-cancel-trade" type="danger" @click="cancelVisible = true">取消交易</OutlineActionButton>
       <el-button type="primary" native-type="submit" form="instruction-deal-form">反馈客户</el-button>
     </template>
   </BaseDialog>
@@ -177,14 +181,28 @@ function confirmCancel() {
 .trs-customer-deal-editor {
   padding: 12px 0 0;
 }
-.instruction-deal-dialog .instruction-cancel-trade.el-button {
-  --ft-action-color: #e2767c;
-  background: transparent;
-  border-color: var(--ft-action-color);
-  color: var(--ft-action-color);
+.instruction-deal-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
 }
-.instruction-deal-dialog .instruction-cancel-trade.el-button:hover {
-  background: color-mix(in srgb, var(--ft-action-color) 10%, transparent);
+.instruction-cancel-trade {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #e2767c;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.instruction-cancel-trade svg { width: 13px; height: 13px; }
+.instruction-cancel-trade:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .instruction-deal-record-list {
   --entry-heading-height: 18px;
