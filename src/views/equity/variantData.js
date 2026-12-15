@@ -3,7 +3,10 @@ import { hongKongDemoInstruments } from './hongKongInstruments.js'
 import { positions } from './fixtures.js'
 const truncate = (value, digits) => {
   const factor = 10 ** digits
-  const result = Math.trunc(Number(value) * factor) / factor
+  // 消除 38.87 × 100 = 3886.9999999999995 这类浮点误差，其他值仍按原精度截断。
+  const scaled = Number(value) * factor
+  const nearest = Math.round(scaled)
+  const result = (Math.abs(scaled - nearest) <= Math.abs(scaled) * Number.EPSILON ? nearest : Math.trunc(scaled)) / factor
   return Object.is(result, -0) ? 0 : result
 }
 export const money = n => truncate(n, 2).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })

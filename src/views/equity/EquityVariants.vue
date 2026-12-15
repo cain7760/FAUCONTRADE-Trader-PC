@@ -113,7 +113,14 @@ const mainNav = [
 const availableNav = computed(() => mainNav.filter(item => !item.hidden))
 const overflowNav = computed(() => viewportWidth.value <= 980 ? availableNav.value.slice(3) : viewportWidth.value <= 1200 ? availableNav.value.slice(4) : [])
 const visibleNav = computed(() => availableNav.value.slice(0, availableNav.value.length - overflowNav.value.length))
+const exceptionTargetId = ref(null)
+function openExceptionInstruction(id) {
+  selectProductNav('交易员中心')
+  activeTraderSecondary.value = '异常指令处理'
+  exceptionTargetId.value = id
+}
 function selectProductNav(label) {
+  exceptionTargetId.value = null
   activeNav.value = label
   if (label === '交易员中心') {
     activeTraderPrimary.value = 'swap'
@@ -817,14 +824,15 @@ function acceptChaseOrder(order) {
 }
 function openOrderHistory(row) { historyRecord.value = row; historyVisible.value = true }
 function cancelableQuantity(row) { return Math.max(0, row.quantity - (row.filledQuantity || 0)) }
-function canOperateOrder(row) { return systemRunning.value && cancelableQuantity(row) > 0 && ['待报', '已报', '部成'].includes(row.status) }
-function canCancelInstruction(row) { return systemRunning.value && cancelableQuantity(row) > 0 && ['待报', '已报', '部成'].includes(instructionStatusLabel(row)) }
+function canOperateOrder(row) { return !row.exceptionStage && systemRunning.value && cancelableQuantity(row) > 0 && ['待报', '已报', '部成'].includes(row.status) }
+function canCancelInstruction(row) { return !row.exceptionStage && systemRunning.value && cancelableQuantity(row) > 0 && ['待报', '已报', '部成'].includes(instructionStatusLabel(row)) }
 const terminalOrderStatuses = new Set(['部撤', '撤单', '全成', '拒单'])
 function isTerminalOrder(row) { return terminalOrderStatuses.has(row.status) }
 function canChaseOrder(row) { return systemRunning.value && (isTerminalOrder(row) || canOperateOrder(row)) }
 function canAmendOrder(row) { return !isTerminalOrder(row) && canOperateOrder(row) }
 function canConvertToManual(row) { return systemRunning.value && row.status === '异常' && row.orderType === '系统单' }
 function orderActionLabel(row, action) {
+  if (row.exceptionStage === 'pending') return '已转异常，请在交易员中心处理'
   if (!systemRunning.value) return '系统已暂停交易'
   if (action === '追加订单' && isTerminalOrder(row)) return '基于原订单信息再次下单'
   if (isTerminalOrder(row)) return `订单当前为${row.status}，终态订单不可${action}`
@@ -1066,7 +1074,7 @@ const recordTableContext = {
   updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder,
   cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction,
   openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel, traderPrimaryMenu,
-  activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol,
+  exceptionTargetId, openExceptionInstruction, activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, trsOrderTicketVisible, trsOrderRequest, trsTicketSymbol,
   trsTicketInstruments, openTrsPoolExport, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity, applyInstructionCustomerFeedback, query, positionType, positionAccount, positionAccountType, accountTypes, table,
   tableRefreshKey, sortState, positionColumnDefaults, visibleColumnKeys, columnOptions, filtered, sortedRows, applyFilters,
   clearFilters, confirmExport, refreshTable, toggleSort, loadPositionIntoTicket, openClosePosition, openChaseOrder, openOrderHistory,

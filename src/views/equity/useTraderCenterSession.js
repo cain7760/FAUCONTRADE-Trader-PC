@@ -11,7 +11,7 @@ const traderPrimaryMenu = [
         label: 'HT订单管理', icon: Management,
         children: [{ label: '订单管理', icon: List }, { label: '我的HT订单', icon: UserFilled }],
       },
-      { label: '异常待处理订单', icon: WarningFilled },
+      { label: '异常指令处理', icon: WarningFilled },
       { label: '待绑定成交', icon: Share },
     ],
   },

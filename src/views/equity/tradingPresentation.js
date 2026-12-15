@@ -6,6 +6,19 @@ export const moneyWithUnit = value => `${money(value)} CNY`
 export const currencyFor = row => row.currency || (row.market === 'HK' ? 'HKD' : row.market === 'US' ? 'USD' : 'CNY')
 export const orderActivityHint = '原为反馈信息（系统反馈的信息）；2026-10-13 起将系统反馈与交易员备注合并展示。'
 
+// 保留原列宽作为下限。12px 表格数字每字符预留 8px，另留两侧内边距。
+export function fitNumericColumns(columns, rows, numericKeys, format) {
+  return columns.map(column => {
+    const [key, label, width] = column
+    if (!numericKeys.has(key) || key === 'progress') return column
+    let required = width
+    for (const row of rows) {
+      required = Math.max(required, 24 + String(format(row, key)).length * 8)
+    }
+    return [key, label, required]
+  })
+}
+
 export function customerFrameworkFor(customer, accountLabel = '') {
   if (!customer?.customerCode || !customer.customer || customer.customer === '--') return ''
   if (customer.customerFramework) return customer.customerFramework

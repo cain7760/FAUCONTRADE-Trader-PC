@@ -1,17 +1,20 @@
 <script setup>
+import TradingStatusBar from '../../../components/trading/TradingStatusBar.vue'
 import { computed, inject, ref, watch } from 'vue'
 import { tradingContextKey } from '../tradingContext'
 import { ArrowRight, Expand, Fold } from '@element-plus/icons-vue'
 import { accounts } from '../fixtures'
-import { processingHtOrderCount } from '../trsOrderStore.js'
+import { exceptionOrderSources, exceptionStageOf, processingHtOrderCount } from '../trsOrderStore.js'
 import TrsMyHtOrders from '../components/TrsMyHtOrders.vue'
 import TrsOrderPool from '../components/TrsOrderPool.vue'
 import TrsQuickOrderWorkspace from '../components/TrsQuickOrderWorkspace.vue'
-const { systemRunning, traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, selectedCode, trsOrderTicketVisible, trsOrderRequest, collapsed, account, instruments, trsTicketSymbol, trsTicketInstruments, orders, openTrsPoolExport, selectTicketAccount, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity } = inject(tradingContextKey)
+const { systemRunning, demoOrders, traderPrimaryMenu, activeTraderPrimary, activeTraderSecondary, activeTraderGroup, selectTraderPrimary, selectedCode, trsOrderTicketVisible, trsOrderRequest, collapsed, account, instruments, trsTicketSymbol, trsTicketInstruments, orders, openTrsPoolExport, selectTicketAccount, openTrsOrderTicket, acceptTrsOrder, recordHtDealInEquity } = inject(tradingContextKey)
 const isMenuCollapsed = ref(false)
 const menuToggleLabel = computed(() => isMenuCollapsed.value ? '展开菜单' : '收起菜单')
 const htMenuExpanded = ref(true)
 const bindingPendingCount = ref(0)
+const exceptionPendingCount = computed(() =>
+  exceptionOrderSources(demoOrders.value).filter(order => exceptionStageOf(order) === 'pending').length)
 const isBindingSelected = computed(() => activeTraderPrimary.value === 'swap' && activeTraderSecondary.value === '待绑定成交')
 watch(activeTraderSecondary, label => {
   if (activeTraderGroup.value.children.some(item => item.children?.some(child => child.label === label))) {
@@ -45,6 +48,7 @@ watch(activeTraderSecondary, label => {
                     <el-icon v-if="isMenuCollapsed || !item.children"><component :is="entry.icon" /></el-icon>
                     <span v-if="!isMenuCollapsed">{{ entry.label }}</span>
                     <span v-if="entry.label === '我的HT订单'" class="trader-menu-count" :aria-label="`${processingHtOrderCount} 笔处理中`">{{ processingHtOrderCount }}</span>
+                    <span v-if="entry.label === '异常指令处理'" class="trader-menu-count" :aria-label="`${exceptionPendingCount} 笔待处理`">{{ exceptionPendingCount }}</span>
                     <span v-if="entry.label === '待绑定成交'" class="trader-menu-count" :aria-label="`${bindingPendingCount} 笔待办`">{{ bindingPendingCount }}</span>
                   </button>
                 </el-tooltip>
@@ -62,7 +66,7 @@ watch(activeTraderSecondary, label => {
       </aside>
       <TrsOrderPool class="workspace-panel" v-if="activeTraderPrimary === 'swap' && activeTraderSecondary === '订单管理'" @open-my-orders="activeTraderSecondary = '我的HT订单'" @export="openTrsPoolExport" />
       <TrsMyHtOrders class="workspace-panel" v-else-if="activeTraderPrimary === 'swap' && activeTraderSecondary === '我的HT订单'" key="my-ht-orders" @back-to-pool="activeTraderSecondary = '订单管理'" @place-order="openTrsOrderTicket" @deal-recorded="recordHtDealInEquity" />
-      <TrsMyHtOrders class="workspace-panel" v-else-if="activeTraderPrimary === 'swap' && activeTraderSecondary === '异常待处理订单'" key="exception-orders" exceptions-only @back-to-pool="activeTraderSecondary = '订单管理'" @deal-recorded="recordHtDealInEquity" />
+      <TrsMyHtOrders class="workspace-panel" v-else-if="activeTraderPrimary === 'swap' && activeTraderSecondary === '异常指令处理'" key="exception-orders" exceptions-only @deal-recorded="recordHtDealInEquity" />
       <section v-else-if="!isBindingSelected" class="workspace-panel" :aria-label="activeTraderSecondary"></section>
       <section v-show="isBindingSelected" class="positions-pane workspace-panel trader-binding-pane">
         <TrsMyHtOrders binding-only @binding-pending-count="bindingPendingCount = $event" @deal-recorded="recordHtDealInEquity" />
@@ -71,4 +75,5 @@ watch(activeTraderSecondary, label => {
         <TrsQuickOrderWorkspace :instruments="trsTicketInstruments" :accounts="accounts" :symbol="trsTicketSymbol" :account="account" :paused="!systemRunning" :ticket-context="{ executionType: 'highTouch' }" :initial-order="trsOrderRequest?.initialOrder" @account-select="selectTicketAccount" @select="code => { selectedCode = code }" @order="acceptTrsOrder" />
       </el-drawer>
     </section>
+    <TradingStatusBar :system-running="systemRunning" :show-trading-details="false" />
 </template>

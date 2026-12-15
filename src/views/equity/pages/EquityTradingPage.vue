@@ -1,11 +1,12 @@
 <script setup>
-import { version as solutionVersion } from '../../../../package.json'
+import TradingStatusBar from '../../../components/trading/TradingStatusBar.vue'
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { tradingContextKey } from '../tradingContext'
 import { ArrowDownBold, Search, Close } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { accounts, brokerAccounts } from '../fixtures'
 import { marketInstruments, variants, money, number, price as formatPrice } from '../variantData'
+import { useDialogShortcuts } from '../../../composables/useDialogShortcuts.js'
 import BaseDialog from '../../../components/BaseDialog.vue'
 import TradingAssetSummary from '../../../components/trading/TradingAssetSummary.vue'
 import OrderTicket from '../components/OrderTicket.vue'
@@ -19,10 +20,28 @@ import OrdersTable from '../components/OrdersTable.vue'
 import TradesTable from '../components/TradesTable.vue'
 import InstructionTable from '../components/InstructionTable.vue'
 import InstructionCustomerDealDialog from '../components/InstructionCustomerDealDialog.vue'
-import { canRecordInstructionDeal } from '../instructionStatus.js'
+import { canRecordInstructionDeal, canTransferInstruction } from '../instructionStatus.js'
 const instructionDetailHeight = ref(null)
-const { tradingTimeMode, setTradingTimeMode } = inject(tradingContextKey)
+const { tradingTimeMode, setTradingTimeMode, openExceptionInstruction } = inject(tradingContextKey)
 const { assetUrl, variant, systemRunning, allAccountsValue, workspace, selectedAccountIds, globalAccountSearch, assetsVisible, assetsCollapsed, tab, selectedCode, quote, ticketResetKey, ticketContext, closePositionVisible, closingPosition, chaseOrderVisible, chasingPosition, chasingOrder, amendOrderVisible, amendingOrder, cancelOrderVisible, cancelingOrder, bulkCancelVisible, bulkCancelIds, instructionTable, convertManualVisible, convertingManualOrder, conversionRemark, historyVisible, historyRecord, demoOrders, dock, collapsed, dragging, resizing, floating, start, startResize, isTicketLayoutModified, account, closingAccount, chasingAccount, amendingAccount, amendingSymbol, effectiveAccountIds, filteredGlobalAccounts, fillProgressValue, instruments, selected, allRows, assetSummaryMetrics, referenceNav, orders, trades, positionRowsForAccounts, ordersForAccounts, tradesForAccounts, floatStyle, resetTicketLayout, toggleSystemStatus, accountLabel, marketLabel, toggleAssetsVisible, updateGlobalAccountSelection, handleGlobalAccountVisible, selectTicketAccount, assetAmountParts, acceptOrder, acceptClosePosition, acceptChaseOrder, applyInstructionCustomerFeedback, cancelableQuantity, canOperateOrder, canCancelInstruction, canChaseOrder, canAmendOrder, canConvertToManual, orderStatusVisual, orderActionLabel, openOrderChase, openCancelOrder, openCancelInstruction, openBulkCancel, openConvertToManual, confirmConvertToManual, openAmendOrder, acceptAmendOrder, confirmCancelOrder, confirmBulkCancel } = inject(tradingContextKey)
+
+const transferId = ref(null)
+useDialogShortcuts(computed(() => transferId.value != null), {
+  confirm: confirmExceptionTransfer, cancel: () => { transferId.value = null },
+})
+function requestExceptionTransfer(row) {
+  if (row.exceptionStage) return openExceptionInstruction(row.id)
+  transferId.value = row.id
+}
+function confirmExceptionTransfer() {
+  const order = demoOrders.value.find(item => item.id === transferId.value)
+  transferId.value = null
+  if (order?.exceptionStage) return openExceptionInstruction(order.id)
+  if (!canTransferInstruction(order)) return ElMessage.warning({ message: '该指令当前无法转异常。', customClass: 'exception-message' })
+  order.exceptionStage = 'pending'
+  openExceptionInstruction(order.id)
+  ElMessage.success({ message: '已转入交易员中心 / TRS / 异常指令处理', customClass: 'exception-message', grouping: true })
+}
 
 const recordingInstructionId = ref(null)
 const recordingInstruction = computed(() => demoOrders.value.find(order => order.id === recordingInstructionId.value))
@@ -338,7 +357,7 @@ onBeforeUnmount(() => {
           </div>
           <el-select v-model="selectedAccountIds" class="global-account-filter" multiple collapse-tags :max-collapse-tags="1" placeholder="下单账户" aria-label="全局下单账户筛选" popper-class="variant-popper global-account-popper" :offset="2" @visible-change="handleGlobalAccountVisible" @change="updateGlobalAccountSelection"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="globalAccountSearch" :prefix-icon="Search" placeholder="搜索下单账户" clearable /></div></template><el-option label="全部账户" :value="allAccountsValue" /><el-option v-for="option in filteredGlobalAccounts" :key="option.id" :label="accountLabel(option.id)" :value="option.id" /></el-select><button v-if="collapsed && tab !== 'pendingBinding'" class="workspace-restore-ticket" @click="collapsed=false"><img class="restore-panel-icon" :src="assetUrl('panel-expand.svg')" alt=""><span class="restore-panel-label">展开下单面板</span></button><span v-if="restoreDropTarget" class="tab-restore-cue">松开还原{{ tabLabels[restoreDropTarget] }}</span></header>
         <template v-if="tab==='instructions'">
-          <InstructionTable :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="accountInstructions" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @bulk-cancel="openBulkCancel" />
+          <InstructionTable :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="accountInstructions" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @transfer-exception="requestExceptionTransfer" @bulk-cancel="openBulkCancel" />
         </template>
         <PositionsTable v-else-if="tab==='positions'" />
         <OrdersTable v-else-if="tab==='orders'" />
@@ -359,7 +378,7 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="dock-targets"><div class="dock-target target-left">停靠左侧</div><div class="dock-target target-right">停靠右侧</div><div class="dock-target target-bottom">停靠底部</div><span class="float-instruction">拖至边缘停靠 · 放在中间悬浮</span></div>
       <section v-for="id in tabIds.filter(item => detachedTabs[item])" :key="id" class="positions-pane workspace-panel detached-tab-window" :class="{ 'is-maximized': detachedTabs[id].maximized }" :style="detachedWindowStyle(id)" @pointerdown="bringTabForward(id)">
         <header class="detached-tab-header" @pointerdown="beginWindowDrag(id, $event)"><strong>{{ tabLabels[id] }}<span class="detached-tab-count">({{ tabCounts[id] }})</span></strong><el-select v-model="detachedTabs[id].accountIds" class="global-account-filter detached-account-filter" multiple collapse-tags :max-collapse-tags="1" placeholder="下单账户" :aria-label="`${tabLabels[id]}下单账户筛选`" popper-class="variant-popper global-account-popper" :offset="2" @pointerdown.stop @visible-change="visible => { if (!visible) detachedTabs[id].accountSearch = '' }" @change="ids => updateDetachedAccountSelection(id, ids)"><template #header><div class="account-dropdown-search" @click.stop><el-input v-model="detachedTabs[id].accountSearch" :prefix-icon="Search" placeholder="搜索下单账户" clearable /></div></template><el-option label="全部账户" :value="allAccountsValue" /><el-option v-for="option in filteredDetachedAccounts(id)" :key="option.id" :label="accountLabel(option.id)" :value="option.id" /></el-select><div class="detached-window-actions"><button type="button" :aria-label="`${detachedTabs[id].maximized ? '还原' : '最大化'}${tabLabels[id]}窗口`" :title="detachedTabs[id].maximized ? '还原窗口' : '最大化窗口'" @pointerdown.stop @click="toggleWindowMaximize(id)"><svg v-if="detachedTabs[id].maximized" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5 4V2.5h8.5V11H12M2.5 5H11v8.5H2.5z" /></svg><svg v-else viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" /></svg></button><button type="button" class="detached-window-close" :aria-label="`关闭${tabLabels[id]}窗口并还原标签`" title="关闭窗口并还原标签" @pointerdown.stop @click="restoreTab(id)"><el-icon><Close /></el-icon></button></div></header>
-        <InstructionTable v-if="id==='instructions'" :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="demoOrders.filter(order => detachedAccountIds(id).includes(order.account))" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @bulk-cancel="openBulkCancel" />
+        <InstructionTable v-if="id==='instructions'" :ref="setInstructionTableInstance" v-model:detail-height="instructionDetailHeight" :orders="demoOrders.filter(order => detachedAccountIds(id).includes(order.account))" :accounts="accounts" :can-chase="canChaseOrder" :can-amend="canAmendOrder" :can-cancel="canCancelInstruction" :order-status-visual="orderStatusVisual" :action-label="orderActionLabel" @chase="openOrderChase" @amend="openAmendOrder" @cancel="openCancelInstruction" @record-deal="openInstructionDeal" @transfer-exception="requestExceptionTransfer" @bulk-cancel="openBulkCancel" />
         <PositionsTable v-else-if="id==='positions'" :account-ids="detachedAccountIds(id)" />
         <OrdersTable v-else-if="id==='orders'" :account-ids="detachedAccountIds(id)" />
         <TradesTable v-else :account-ids="detachedAccountIds(id)" />
@@ -367,10 +386,19 @@ onBeforeUnmount(() => {
       </section>
       <div v-if="tabDragPreview" class="tab-drag-preview" :style="{ left:`${tabDragPreview.x}px`, top:`${tabDragPreview.y}px` }">{{ tabDragPreview.label }} · 松开以悬浮</div>
     </div>
-    <footer class="variant-status"><span class="system-status"><i class="status-dot" :class="{ 'is-interrupted': !systemRunning }"/>{{ systemRunning ? '运行中' : '系统中断' }} · 演示环境<button type="button" class="system-status-toggle" @click="toggleSystemStatus">{{ systemRunning ? '切换为中断' : '恢复运行' }}</button><span class="demo-trading-time" role="group" aria-label="演示交易时间"><button type="button" class="system-status-toggle" :aria-pressed="tradingTimeMode === 'trading'" @click="setTradingTimeMode('trading')">交易时间</button><button type="button" class="system-status-toggle" :aria-pressed="tradingTimeMode === 'non-trading'" @click="setTradingTimeMode('non-trading')">非交易时间</button></span></span><span>行情：静态快照</span><span class="status-end">方案版本：v{{ solutionVersion }}</span></footer>
+    <TradingStatusBar :system-running="systemRunning" :trading-time-mode="tradingTimeMode"
+      @toggle-system="toggleSystemStatus" @update:tradingTimeMode="setTradingTimeMode" />
     <ClosePositionDialog v-model="closePositionVisible" :position="closingPosition" :account="closingAccount" :broker-accounts="brokerAccounts" :paused="!systemRunning" @submit="acceptClosePosition" />
     <ChaseOrderDialog :paused="!systemRunning" v-model="chaseOrderVisible" :position="chasingPosition" :order="chasingOrder" :account="chasingAccount" :broker-accounts="brokerAccounts" @submit="acceptChaseOrder" />
     <AmendOrderDialog v-model="amendOrderVisible" :order="amendingOrder" :symbol="amendingSymbol" :account="amendingAccount" :broker-accounts="brokerAccounts" @submit="acceptAmendOrder" />
+    <BaseDialog :model-value="transferId != null" title="转异常" width="420px" align-center append-to-body
+      class="variant-confirm bulk-cancel-dialog" :close-on-click-modal="false" @update:model-value="transferId = null">
+      <p>确定将该指令转异常单吗？转异常待处理后需在交易员中心/TRS/异常指令处理进行手动处理。</p>
+      <template #footer>
+        <el-button @click="transferId = null">取消[Esc]</el-button>
+        <el-button type="primary" @click="confirmExceptionTransfer">确定[Enter]</el-button>
+      </template>
+    </BaseDialog>
     <InstructionCustomerDealDialog
       v-if="recordingInstruction"
       :key="recordingInstruction.id"
@@ -502,10 +530,4 @@ onBeforeUnmount(() => {
 .variants-app .detached-window-actions .el-icon{font-size:15px}
 .variants-app .detached-tab-resize{position:absolute;right:0;bottom:0;z-index:2;width:17px;height:17px;padding:0;border:0;background:linear-gradient(135deg,transparent 62%,#8f7947 63%,#8f7947 69%,transparent 70%);cursor:nwse-resize;touch-action:none}
 .variants-app .tab-drag-preview{position:fixed;z-index:79;padding:6px 10px;border:1px solid #bb984a;border-radius:3px;background:#302c24;color:#e1c36f;box-shadow:0 8px 24px #0008;pointer-events:none;white-space:nowrap}
-</style>
-
-<style scoped>
-.demo-trading-time { display: inline-flex; align-items: center; gap: 8px; margin-left: 12px; }
-.variants-app .demo-trading-time .system-status-toggle { margin-left: 0; padding: 0 4px; background: transparent; color: #8e949e; }
-.variants-app .demo-trading-time button[aria-pressed="true"] { color: #bb984a; }
 </style>

@@ -6,6 +6,7 @@ import { ArrowDownBold, ArrowLeft, Delete, Plus, RefreshRight, Search } from '@e
 import { ElMessage } from 'element-plus'
 import BaseDialog from '../../../components/BaseDialog.vue'
 import { useDialogShortcuts } from '../../../composables/useDialogShortcuts.js'
+import TrsExceptionOrders from './TrsExceptionOrders.vue'
 import TrsApprovalDialog from './TrsApprovalDialog.vue'
 import ColumnConfigPopover from '../../../components/trading/ColumnConfigPopover.vue'
 import OrderHistoryDialog from './OrderHistoryDialog.vue'
@@ -19,6 +20,7 @@ import { accounts, positions } from '../fixtures'
 import { tradingContextKey } from '../tradingContext'
 import { customerFrameworkFor } from '../tradingPresentation.js'
 import { normalizeOrderType, orderTypeError } from '../orderMarketRules.js'
+import { exceptionInstruction } from '../instructionException.js'
 import { claimedHtOrders, demoHtOrders, demoHtExceptionOrders, instructionBindingOrders, releasedBindingOrders, requeueCancelledBinding, placedTrsOrders, releaseHtDeal, consumeReleasedHtDeals, issueBindingDealNo } from '../trsOrderStore'
 
 const props = defineProps({
@@ -292,10 +294,11 @@ if (!demoHtOrders.value) demoHtOrders.value = [
   }
 })
 
-if (props.exceptionsOnly && !demoHtExceptionOrders.value.length) {
+// 交易员中心首次挂载时即准备角标所需的异常订单。
+if (!demoHtExceptionOrders.value.length) {
   demoHtExceptionOrders.value = ['trs-008', 'trs-001'].map((sourceId, index) => {
     const source = demoHtOrders.value.find(order => order.id === sourceId)
-    const originStatus = index === 0 ? 'dealAllocationPending' : 'orderPending'
+    const originStatus = index === 0 ? 'dealAllocationPending' : 'orderProcessed'
     const order = {
       ...source,
       id: `trs-exception-demo-${index + 1}`,
@@ -306,10 +309,93 @@ if (props.exceptionsOnly && !demoHtExceptionOrders.value.length) {
     }
     order.systemOrders = index === 0 ? createExceptionDemoFills(order) : createInitialSystemOrders(order)
     order.deal = createDealInfo(order)
-    order.remark = index === 0 ? '上手方已成交，等待成交分配。' : '收盘前未完成下单。'
+    order.remark = index === 0 ? '上手方已成交，等待成交分配。' : '成交已取消，待核对。'
     moveToCloseException(order)
+    order.exceptionDeals = createExceptionDemoDeals(order)
     return order
   })
+}
+
+if (props.exceptionsOnly || props.bindingOnly) {
+  const existing = new Set(demoHtExceptionOrders.value.map(order => order.orderNo))
+  for (const [pending, count] of [[true, 14], [false, 48]]) {
+    const date = pending ? '2026-09-22' : '2026-09-21'
+    for (let seq = 0; seq < count; seq++) {
+      const orderNo = 'HT' + date.replaceAll('-', '') + (1100 + seq)
+      if (!existing.has(orderNo)) demoHtExceptionOrders.value.push(createExceptionSample({ pending, seq, date, orderNo }))
+    }
+  }
+}
+
+// 只在初始化样例时拆分回报，切换页面和保存修改时保留原始明细。
+function createExceptionDemoDeals(order) {
+  let index = 0
+  return exceptionInstruction(order).entrustments.flatMap(line => {
+    const count = 6 + (line.index - 1) % 3
+    const lots = (line.filledQuantity || line.quantity) / 100
+    const filledPrice = line.filledPrice ?? line.price
+    return Array.from({ length: count }, (_, i) => {
+      const filledQuantity = (Math.floor((i + 1) * lots / count) - Math.floor(i * lots / count)) * 100
+      index++
+      return {
+        ...line, index, filledPrice, filledQuantity, filledAmount: Number((filledQuantity * filledPrice).toFixed(2)),
+        status: line.filledQuantity ? '已成交' : '成交取消',
+        tradeNo: 'CJ' + order.orderNo.slice(-8) + '-' + String(index).padStart(2, '0'),
+        filledTime: order.submittedAt.slice(0, 16) + ':' + String(30 + index),
+      }
+    })
+  })
+}
+
+function createExceptionSample({ pending, seq, date, orderNo }) {
+  const { customer, customerCode, account } = demoHtOrders.value[seq % customerNames.length]
+  const instrument = heldUnderlyings[(seq + (pending ? 1 : 0)) % heldUnderlyings.length]
+  const buy = (seq + Math.floor(seq / heldUnderlyings.length)) % 2 === 0
+  const quantity = (seq + 3) * 1000
+  const minute = String(10 + seq).padStart(2, '0')
+  const order = {
+    ...instrument, customer, customerCode, account, standard: '标准', tradeType: '新单',
+    id: 'trs-exception-sample-' + orderNo, orderNo,
+    direction: buy ? '买入' : '卖出', attribute: buy ? '开仓' : '平仓',
+    quantity: formatCompletedDealQuantity(quantity), quantityValue: quantity, amount: formatPrincipal(instrument.price, quantity),
+    submittedAt: date + ' 14:' + minute + ':00', status: 'orderProcessed', dealRecords: [],
+  }
+  order.systemOrders = createInitialSystemOrders(order)
+  order.deal = createDealInfo(order)
+  const [line] = order.systemOrders
+  const ratio = pending ? [0.4, 1, 0, 0.7, 0.5, 0.8][seq % 6] : [1, 0.6, 0, 0.8, 1][seq % 5]
+  const shares = Math.round(quantity * ratio)
+  const price = Number((line.price + (buy ? -0.01 : 0.01)).toFixed(2))
+  const dealNo = 'CJ' + order.orderNo.slice(-8)
+  if (shares) {
+    Object.assign(line, { orderStatus: '已成交', filledPrice: price, filledQuantity: shares, filledTime: date + ' 14:' + minute + ':30', tradeNo: dealNo })
+  }
+  order.exceptionDeals = createExceptionDemoDeals(order)
+  if (pending) {
+    order.remark = shares ? '成交回报待核对。' : '待确认上手方成交。'
+    moveToCloseException(order)
+    return order
+  }
+
+  const result = shares === 0 ? '撤单' : shares === quantity ? '全成' : '部撤'
+  const value = (p, q) => p.toFixed(2) + ' × ' + formatCompletedDealQuantity(q)
+  const [type, detail] = [
+    ['修改成交', value(line.price, shares) + ' → ' + value(price, shares)],
+    ['修改成交', value(price, quantity) + ' → ' + value(price, shares)],
+    ['取消成交', value(line.price, quantity) + '，已成交 → 成交取消'],
+    ['新增成交', value(price, shares)],
+    ['修改成交', value(line.price, quantity / 2) + ' → ' + value(price, shares)],
+  ][seq % 5]
+  order.status = 'exceptionClosed'
+  order.processedAt = date + ' 16:' + minute + ':45'
+  order.exceptionOutcome = result
+  order.remark = type + '后转正常，' + result
+  order.exceptionChanges = [
+    { operator: '交易员', time: order.processedAt, type: '转正常', content: '处理结果为' + result + '，有效成交 ' + formatCompletedDealQuantity(shares) },
+    { operator: '交易员', time: date + ' 16:' + minute + ':12', type, content: '成交 ' + dealNo + '，' + detail },
+  ]
+  applyCustomerDealRecords(order, shares ? [{ customerCode, dealNo, price, quantity: shares, systemOrderId: line.id }] : [])
+  return order
 }
 
 function createExceptionDemoFills(order) {
@@ -327,6 +413,7 @@ function createExceptionDemoFills(order) {
     const price = Number((systemOrder.price - discount).toFixed(2))
     return {
       ...systemOrder,
+      tradeNo: 'CJ' + order.orderNo.slice(-8) + '-' + (index + 1),
       id: `${order.id}-system-${index + 1}`,
       counterparty,
       price,
@@ -999,6 +1086,14 @@ function openExceptionDealUpdate() {
   if (pendingLine) openSystemOrderAllocation(pendingLine)
   else openCustomerDealUpdate()
 }
+function finishHtException(order, records, outcome) {
+  order.status = 'exceptionClosed'
+  order.processedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+  order.exceptionOutcome = outcome
+  const quantity = applyCustomerDealRecords(order, records)
+  appendHistory(order, '异常转已办', outcome, order.processedAt)
+  if (quantity) emit('deal-recorded', { order, deal: order.deal, quantity, keepWorkspace: true })
+}
 function transferExceptionToDone() {
   const order = activeOrder.value
   if (!order || order.status !== 'exceptionPending') return
@@ -1239,7 +1334,9 @@ async function refreshCustomerAccount() {
 </script>
 
 <template>
-  <section class="trs-my-orders" :class="{ 'trs-binding-workspace': bindingOnly }" :aria-label="bindingOnly ? '待绑定成交工作区' : exceptionsOnly ? '异常待处理订单' : '我的HT订单'">
+  <TrsExceptionOrders v-if="exceptionsOnly"
+    @finish-ht="finishHtException" />
+  <section v-else class="trs-my-orders" :class="{ 'trs-binding-workspace': bindingOnly }" :aria-label="bindingOnly ? '待绑定成交工作区' : exceptionsOnly ? '异常指令处理' : '我的HT订单'">
     <header :class="bindingOnly ? 'trs-binding-tabbar' : 'trs-my-orders-tabbar'">
       <nav :class="{ 'positions-tabs workspace-trading-tabs': bindingOnly }" aria-label="订单视图">
         <button type="button" :class="{ 'workspace-tab-button': bindingOnly, active: activeView === 'todo' }"

@@ -6,6 +6,7 @@ import BaseDialog from '../../../components/BaseDialog.vue'
 import CancelOrderIcon from '../../../components/trading/CancelOrderIcon.vue'
 import TradingTable from '../../../components/trading/TradingTable.vue'
 import { findInstructionSourceOrder } from '../trsOrderStore'
+import { fillTotals } from '../instructionException.js'
 import { canSendInstructionConfirmation } from '../instructionCustomerFeedback.js'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
@@ -36,7 +37,7 @@ function entry(record = {}) {
 const records = ref(props.order.customerDealRecords?.length ? props.order.customerDealRecords.map(entry) : [entry()])
 const canSendConfirmationEmail = computed(() => canSendInstructionConfirmation(props.order, records.value))
 function sendConfirmationEmail() {
-  if (canSendConfirmationEmail.value) ElMessage.success('已模拟发送交易确认邮件。')
+  if (canSendConfirmationEmail.value) ElMessage.success('确认邮件已发送')
 }
 const error = ref('')
 const recordList = ref(null)
@@ -44,16 +45,20 @@ const execution = computed(() => props.order.instructionExecution ?? props.order
 const isSystemOrder = computed(() => props.order.orderType
   ? props.order.orderType === '系统单'
   : props.order.executionType !== 'highTouch')
+const effectiveFills = computed(() => (props.order.exceptionDeals ?? props.order.deals ?? [execution.value])
+  .filter(deal => deal.status !== '成交取消' && deal.filledQuantity > 0 && deal.filledPrice != null))
+const averagePrice = computed(() => {
+  const { filledPrice } = fillTotals(effectiveFills.value)
+  return filledPrice == null ? '--' : formatPrice(filledPrice, props.order.market)
+})
 const systemDeals = computed(() => {
   const { order } = props
-  const sourceDeals = order.deals ?? [execution.value]
-  return sourceDeals.filter(deal => deal.filledQuantity > 0 && deal.filledPrice != null).map(deal => ({
+  return effectiveFills.value.map(deal => ({
     code: order.code,
     name: order.name,
     instructionPrice: order.price == null ? '市价' : formatPrice(order.price, order.market),
     side: order.side === 'sell' ? '卖出' : '买入',
     instructionQuantity: number(order.quantity || 0),
-    filledPrice: formatPrice(deal.filledPrice, order.market),
     filledQuantity: number(deal.filledQuantity),
   }))
 })
@@ -141,14 +146,16 @@ function confirmCancel() {
         <p v-if="error" class="trs-action-validation is-error" role="alert">{{ error }}</p>
       </div>
       <section v-if="isSystemOrder" class="instruction-system-deal" aria-label="成交明细">
-        <h3>成交明细</h3>
+        <div class="instruction-deal-entry-heading">
+          <h3>成交明细</h3>
+          <span>成交均价 <strong>{{ averagePrice }}</strong></span>
+        </div>
         <TradingTable :data="systemDeals" :max-height="164" size="small" empty-text="暂无系统成交">
           <el-table-column prop="code" label="标的代码" min-width="80" />
           <el-table-column prop="name" label="简称" min-width="90" show-overflow-tooltip />
           <el-table-column prop="instructionPrice" label="指令价格" min-width="80" align="right" />
           <el-table-column prop="side" label="方向" min-width="56" />
           <el-table-column prop="instructionQuantity" label="指令数量" min-width="80" align="right" />
-          <el-table-column prop="filledPrice" label="成交均价" min-width="80" align="right" />
           <el-table-column prop="filledQuantity" label="成交数量" min-width="80" align="right" />
         </TradingTable>
       </section>
@@ -232,7 +239,9 @@ function confirmCancel() {
   min-width: 0;
   margin-top: 14px;
 }
-.instruction-system-deal h3 { margin-bottom: 8px; }
+.instruction-system-deal .instruction-deal-entry-heading { margin-bottom: 8px; font-size: 12px; }
+.instruction-system-deal .instruction-deal-entry-heading span { color: var(--el-text-color-secondary); }
+.instruction-system-deal .instruction-deal-entry-heading strong { margin-left: 4px; color: var(--el-text-color-primary); }
 .instruction-system-deal .trading-table { border: 1px solid var(--el-border-color-lighter); }
 .instruction-deal-record-list .trs-customer-deal-editor-head i { margin: 0 4px 0 0; }
 .instruction-deal-entry-actions {

@@ -7,9 +7,10 @@ import OrderStatusTag from '../../../components/trading/OrderStatusTag.vue'
 import SortHeader from '../../../components/trading/SortHeader.vue'
 import TradingTable from '../../../components/trading/TradingTable.vue'
 import { nextInstructionSort, sortInstructionRows } from '../instructionTableSort.js'
-import { sharesWithUnit } from '../tradingPresentation.js'
+import { fitNumericColumns, sharesWithUnit } from '../tradingPresentation.js'
 
 const { rows, columns, emptyText, shown, statusVisual, formatQuantity } = defineProps({
+  actionWidth: { type: Number, default: 72 },
   rows: Array,
   columns: Array,
   emptyText: String,
@@ -28,7 +29,8 @@ const visibleKeys = computed({
 })
 const visibleColumns = computed(() => {
   const byKey = new Map(columns.map(column => [column[0], column]))
-  return visibleKeys.value.map(key => byKey.get(key)).filter(Boolean)
+  const visible = visibleKeys.value.map(key => byKey.get(key)).filter(Boolean)
+  return fitNumericColumns(visible, rows, numericColumns, cellValue)
 })
 const sortState = computed(() => preferences.value.sort ?? {})
 const sortedRows = computed(() => sortInstructionRows(rows, sortState.value, numericValue))
@@ -78,19 +80,25 @@ function cellValue(row, key) {
       <template #default="{ row }">
         <OrderStatusTag v-if="key === 'status'" :label="shown(row, key)" :visual="statusVisual(shown(row, key))" />
         <span v-else-if="key === 'side'" class="instruction-side" :class="`is-${row.side}`">{{ shown(row, key) }}</span>
-        <span v-else>{{ cellValue(row, key) }}</span>
+        <slot v-else :name="key" :row="row"><span :class="{ 'instruction-number': numericColumns.has(key) }">{{ cellValue(row, key) }}</span></slot>
       </template>
     </el-table-column>
-    <el-table-column width="28" fixed="right" align="center" header-align="center" class-name="column-config-column"
-      label-class-name="column-config-column" :resizable="false">
+    <el-table-column :width="$slots.action ? actionWidth : 28" fixed="right" align="center" header-align="center"
+      :class-name="$slots.action ? 'operation-column' : 'column-config-column'"
+      :label-class-name="$slots.action ? 'operation-column' : 'column-config-column'" :resizable="false">
       <template #header>
-        <ColumnConfigPopover v-model="visibleKeys" :options="columnOptions" :defaults="defaultKeys" :label-overrides="columnLabels" />
+        <span :class="{ 'operation-column-header': $slots.action }">
+          <span v-if="$slots.action">操作</span>
+          <ColumnConfigPopover v-model="visibleKeys" :options="columnOptions" :defaults="defaultKeys" :label-overrides="columnLabels" />
+        </span>
       </template>
+      <template v-if="$slots.action" #default="{ row }"><slot name="action" :row="row" /></template>
     </el-table-column>
   </TradingTable>
 </template>
 
 <style>
+.instruction-grid .instruction-number { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 16px; }
 .detail-external-heading { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .detail-external-hint { display: inline-flex; padding: 0; border: 0; background: transparent; color: var(--el-text-color-secondary); cursor: help; }
 .instruction-detail-table {

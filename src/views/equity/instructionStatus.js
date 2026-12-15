@@ -14,14 +14,22 @@ const legacyLabels = new Map([
 ])
 
 export function instructionStatusLabel(row) {
-  if (row.status === '交易取消') return '取消交易'
+  if (row.status === '交易取消' || row.status === '取消交易') return '取消交易'
+  if (row.exceptionStage === 'done') return labelsByCode.get(row.instructionStatusCode) || row.status
   if (row.instructionExecution && row.customerDealRecords?.length) return '全成'
   const value = row.instructionStatusCode ?? row.instructionStatus ?? row.status
   return labelsByCode.get(String(value)) || (labels.has(value) ? value : legacyLabels.get(value)) || '--'
 }
 
+export function canTransferInstruction(row) {
+  if (!row || row.exceptionStage) return false
+  const status = instructionStatusLabel(row)
+  if (status === '待改' || status === '待撤') return Number(row.reportQuantity) > 0
+  return ['已报', '待改[部成]', '待撤[部成]', '部成'].includes(status)
+}
+
 export function canRecordInstructionDeal(row) {
-  if (!row) return false
+  if (!row || row.exceptionStage) return false
   const status = instructionStatusLabel(row)
   return !['--', '废单', '撤单', '取消交易'].includes(status)
 }

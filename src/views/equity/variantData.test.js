@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calculatePositionMetrics, variantRows } from './variantData.js'
+import { calculatePositionMetrics, price, variantRows } from './variantData.js'
 
 test('持仓数量、可用数量、盈亏和保证金遵循 Customer 口径', () => {
   for (const row of variantRows) {
@@ -24,4 +24,10 @@ test('日内实现盈亏按先入先出逐批匹配', () => {
     todayExecutions: [{ side: 'sell', quantity: 150, price: 15 }],
   })
   assert.deepEqual(result, { opening: 200, qty: 50, available: 50, dailyRealizedProfit: 650 })
+})
+
+test('成交均价显示保留整分，不把多余小数四舍五入', () => {
+  assert.equal(price(54418 / 1400, 'SH'), '38.87')
+  assert.equal(price(38.879, 'SH'), '38.87')
+  assert.equal(price(38.8799, 'HK'), '38.879')
 })

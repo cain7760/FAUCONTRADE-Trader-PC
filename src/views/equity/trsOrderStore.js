@@ -27,6 +27,18 @@ export const claimedHtOrders = ref([])
 export const placedTrsOrders = ref([])
 export const releasedHtDeals = ref([])
 
+export function exceptionOrderSources(instructions) {
+  const htOrders = [...(demoHtOrders.value ?? []), ...claimedHtOrders.value, ...demoHtExceptionOrders.value]
+  return [
+    ...instructions.filter(row => row.exceptionStage === 'pending' || row.exceptionStage === 'done'),
+    ...htOrders.filter(row => !row.bindingSample && (row.status === 'exceptionPending' || row.status === 'exceptionClosed')),
+  ]
+}
+
+export function exceptionStageOf(order) {
+  return order.exceptionStage ?? (order.status === 'exceptionClosed' ? 'done' : 'pending')
+}
+
 export function instructionCustomerOrders() {
   return [
     ...claimedHtOrders.value, ...(demoHtOrders.value ?? []), ...demoHtExceptionOrders.value,

@@ -21,3 +21,8 @@
 .el-popper.is-dark > .el-popper__arrow::before {
   border-color: var(--el-border-color);
 }
+
+.el-button--primary.is-link {
+  --el-button-hover-link-text-color: #d6b877;
+  --el-button-active-color: var(--el-color-primary);
+}

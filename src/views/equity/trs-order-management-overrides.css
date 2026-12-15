@@ -1836,7 +1836,7 @@
   background: #202226;
 }
 
-.trs-my-orders[aria-label="异常待处理订单"] .trs-split-details,
+.trs-my-orders[aria-label="异常指令处理"] .trs-split-details,
 .trs-split-details.has-editable-orders {
   min-height: 136px;
 }
