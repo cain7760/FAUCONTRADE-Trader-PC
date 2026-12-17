@@ -30,9 +30,9 @@ function toggleSort(prop) {
   sortBy(prop, current.key !== prop || !current.direction ? 'ascending' : current.direction === 'ascending' ? 'descending' : null)
 }
 function toggleStatus(status) { draft.value.status = draft.value.status.includes(status) ? draft.value.status.filter(value => value !== status) : [...draft.value.status, status] }
-function exportResults() {
+async function exportResults() {
   if (!rows.value.length) { ElMessage.info('没有可导出的历史记录'); return }
-  try { ElMessage.success(`已导出 ${exportRecords()} 条历史记录`) } catch { ElMessage.error('导出未完成，请重试') }
+  try { ElMessage.success(`已导出 ${await exportRecords()} 条历史记录`) } catch { ElMessage.error('导出未完成，请重试') }
 }
 function moveTab(step) {
   const index = (historyTabs.findIndex(tab => tab.key === kind.value) + step + historyTabs.length) % historyTabs.length

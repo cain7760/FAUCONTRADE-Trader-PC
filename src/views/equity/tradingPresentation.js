@@ -1,4 +1,4 @@
-import { money, number } from './variantData'
+import { money, number, price as formatPrice } from './variantData.js'
 import { accounts } from './fixtures.js'
 
 export const sharesWithUnit = value => `${number(value)} 股`
@@ -24,6 +24,34 @@ export function customerFrameworkFor(customer, accountLabel = '') {
   if (customer.customerFramework) return customer.customerFramework
   const accountId = String(customer.account || accountLabel).trim().split(/\s/)[0].replace(/^TRS_/, 'TZS_')
   return accounts.find(account => account.id === accountId)?.frameworks?.[0]?.name || ''
+}
+
+export function timeLabel(value) { return value ? String(value).slice(-8) : '--' }
+
+export function filledAmount(row) {
+  const quantity = Number(row.filledQuantity)
+  const price = Number(row.filledPrice)
+  return Number.isFinite(quantity) && quantity > 0 && Number.isFinite(price) && price > 0 ? money(quantity * price) : '--'
+}
+
+export function fillProgressValue(row) {
+  const quantity = Number(row.quantity)
+  const filledQuantity = Number(row.filledQuantity)
+  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(filledQuantity)) return null
+  return Math.min(1, Math.max(0, filledQuantity / quantity))
+}
+
+export function orderLimitPrice(row) {
+  return row.type === 'market' || !(row.price > 0) ? '--' : formatPrice(row.price, row.market)
+}
+
+export function canceledOrderValue(row) {
+  if (row.inputAmount != null && row.canceledAmount) {
+    const currency = currencyFor(row)
+    const unit = { CNY: '元', HKD: '港元', USD: '美元' }[currency] || currency
+    return money(row.canceledAmount) + ' ' + unit
+  }
+  return row.canceledQuantity ? sharesWithUnit(row.canceledQuantity) : '--'
 }
 
 export function orderValueWithUnit(row) {

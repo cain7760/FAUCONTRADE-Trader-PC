@@ -1,4 +1,5 @@
 <script setup>
+import { downloadXls } from '../../../utils/downloadXls.js'
 import { computed, ref, watch } from 'vue'
 import { Close, Refresh } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -66,12 +67,7 @@ function refreshHistory() { page.value = 1; refreshKey.value += 1 }
 function exportHistory() {
   const header = ['操作人', '操作时间', '操作类型', '操作内容']
   const rows = records.value.map(item => [item.operator, item.time, item.type, item.content])
-  const csv = [header, ...rows].map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\n')
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' }))
-  link.download = `${props.record?.orderNo || props.record?.code || '订单'}-历史记录.csv`
-  link.click()
-  URL.revokeObjectURL(link.href)
+  return downloadXls((props.record?.orderNo || props.record?.code || '订单') + '-历史记录', header, rows)
 }
 </script>
 
@@ -83,7 +79,7 @@ function exportHistory() {
       <section class="history-order-summary">
         <div class="history-instrument"><strong>{{ record.name }}</strong><span>（{{ record.code }}.{{ record.market }}）</span><b :class="record.side === 'sell' ? 'is-sell' : 'is-buy'">{{ directionLabel }} · {{ openCloseLabel }}</b></div>
         <dl class="history-order-metrics"><div><dt>下单账户</dt><dd>{{ record.account }}</dd></div><div><dt>订单类型</dt><dd>{{ record.orderType || '--' }}</dd></div><div><dt>执行算法</dt><dd>{{ record.algorithm || '--' }}</dd></div><div><dt>订单价格</dt><dd>{{ orderPrice }}</dd></div><div><dt>{{ isAmountOrder ? '订单金额' : '订单数量' }}</dt><dd>{{ orderValue }}</dd></div><div><dt>币种</dt><dd>CNY</dd></div></dl>
-        <div class="history-summary-actions"><button type="button" class="history-refresh" aria-label="刷新历史记录" @click="refreshHistory"><el-icon><Refresh /></el-icon></button><button type="button" class="history-export" @click="exportHistory">导出历史</button></div>
+        <div class="history-summary-actions"><button type="button" class="history-refresh" aria-label="刷新历史记录" @click="refreshHistory"><el-icon><Refresh /></el-icon></button><button type="button" class="history-export" :disabled="!records.length" @click="exportHistory">导出历史</button></div>
       </section>
       <section class="history-records">
         <OrderHistoryRecordsTable :key="refreshKey" :records="pagedRecords" />

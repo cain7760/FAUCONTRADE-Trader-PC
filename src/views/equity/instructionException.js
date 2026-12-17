@@ -82,21 +82,28 @@ export function canEditExceptionDeal(deal) {
 
 const positiveDecimal = value => /^[0-9]+(?:[.][0-9]+)?$/.test(value) && Number.isFinite(Number(value)) && Number(value) > 0
 
-// 数量变化时沿用本行最后手填的一项，不用反算后的展示均价覆盖原金额。
+export function exceptionPriceError(value, quote) {
+  if (!quote || value == null || String(value).trim() === '') return ''
+  const price = Number(value)
+  if (quote.limitDown > 0 && price < quote.limitDown) return '成交均价不能低于跌停价'
+  if (quote.limitUp > 0 && price > quote.limitUp) return '成交均价不能高于涨停价'
+  return ''
+}
+
+export function draftDealAmount({ draftPrice, draftQuantity }) {
+  const quantity = Number(draftQuantity)
+  if (!positiveDecimal(draftPrice) || !Number.isSafeInteger(quantity) || quantity <= 0 || !/^[0-9]+$/.test(draftQuantity)) return ''
+  const amount = dealAmount({ filledPrice: Number(draftPrice), filledQuantity: quantity })
+  return Number.isFinite(amount) && amount > 0 ? amount : ''
+}
+
 export function updateExceptionDraft(row, field, value) {
-  if (!canEditExceptionDeal(row)) return
+  if (!canEditExceptionDeal(row) || !['draftPrice', 'draftQuantity'].includes(field)) return
   row[field] = value
-  if (field !== 'draftQuantity') row.draftBasis = field
-  const byPrice = row.draftBasis === 'draftPrice'
-  const quantity = Number(row.draftQuantity)
-  const input = byPrice ? row.draftPrice : row.draftAmount
-  const valid = Number.isSafeInteger(quantity) && quantity > 0 && positiveDecimal(input)
-  const result = valid ? (byPrice ? Number(input) * quantity : Number(input) / quantity) : NaN
-  row[byPrice ? 'draftAmount' : 'draftPrice'] = Number.isFinite(result) ? Number(result.toFixed(6)) : ''
 }
 
 // 按整批结果校验，允许同一委托的多笔成交互相调配数量。
-export function adjustExceptionDeals(order, line, drafts) {
+export function adjustExceptionDeals(order, line, drafts, quote) {
   const originals = new Map(order.deals.map(deal => [deal.index, deal]))
   const changes = []
   const deals = [...order.deals]
@@ -115,21 +122,23 @@ export function adjustExceptionDeals(order, line, drafts) {
       deals[deals.indexOf(previous)] = updated
       continue
     }
+    const priceError = exceptionPriceError(draft.draftPrice, quote)
+    if (priceError) return { error: '第 ' + (index + 1) + ' 行的' + priceError + '。' }
     const quantity = Number(draft.draftQuantity)
-    const amount = Number(draft.draftAmount)
     if (!Number.isSafeInteger(quantity) || quantity <= 0 || !/^[0-9]+$/.test(draft.draftQuantity)) {
       return { error: '第 ' + (index + 1) + ' 行的成交数量须为正整数。' }
     }
-    if (draft.draftBasis === 'draftPrice' && !positiveDecimal(draft.draftPrice)) {
+    if (!positiveDecimal(draft.draftPrice)) {
       return { error: '第 ' + (index + 1) + ' 行的成交均价须为正数。' }
     }
-    if (!positiveDecimal(draft.draftAmount)) {
+    const amount = draftDealAmount(draft)
+    if (!amount) {
       return { error: '第 ' + (index + 1) + ' 行的成交金额须为正数。' }
     }
     total += quantity
     if (previous && quantity === previous.filledQuantity && amount === dealAmount(previous)) continue
     const { isNew, draftQuantity, draftAmount, draftPrice, draftBasis, ...fields } = draft
-    const updated = { ...(previous ?? fields), manualEntry: true, status: '已成交', filledQuantity: quantity, filledAmount: amount, filledPrice: amount / quantity }
+    const updated = { ...(previous ?? fields), manualEntry: true, status: '已成交', filledQuantity: quantity, filledAmount: amount, filledPrice: Number(draft.draftPrice) }
     changes.push({ previous, updated })
     if (previous) deals[deals.indexOf(previous)] = updated
     else deals.push(updated)

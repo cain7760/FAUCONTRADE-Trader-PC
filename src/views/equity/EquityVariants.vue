@@ -1,4 +1,6 @@
 <script setup>
+import { positionMarginInCny } from './positionCurrency.js'
+import { downloadXls } from '../../utils/downloadXls.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close } from '@element-plus/icons-vue'
@@ -9,7 +11,7 @@ import { channelSources } from './channelSource'
 import { instructionStatusLabel } from './instructionStatus'
 import { columnOptionsFor } from './tableFieldDefinitions'
 import { orderTypeError } from './orderMarketRules.js'
-import { currencyFor, orderActivity, orderActivityHint, orderValueWithUnit, sharesWithUnit } from './tradingPresentation'
+import { timeLabel, filledAmount, fillProgressValue, canceledOrderValue, orderLimitPrice, currencyFor, orderActivity, orderActivityHint, orderValueWithUnit, sharesWithUnit } from './tradingPresentation'
 import { useTicketDock } from './useTicketDock'
 import { fitFilterBar } from '../../components/trading/fitFilterBar.js'
 import { useDialogShortcuts } from '../../composables/useDialogShortcuts'
@@ -130,7 +132,7 @@ function selectProductNav(label) {
 const allAccountsValue = '__ALL_ACCOUNTS__'
 // 演示账户概要：不覆盖下单风控使用的 account.cash；汇率仅用于概要折算，并非实时行情。
 const demoAvailableCnyByAccount = Object.freeze({ TZS_T0: 1245527941.41, TZS_T1: 620800, TZS_T2: 740000, TZS_T3: 880000, TZS_T4: 910000 })
-const demoFxToCny = Object.freeze({ CNY: 1, HKD: 0.92, USD: 7.10 })
+const demoFxToCny = Object.freeze({ CNY: 1, HKD: 0.92, USD: 7.18 })
 const workspace = ref(null), accountId = ref('TZS_T0'), selectedAccountIds = ref([allAccountsValue]), previousAccountSelection = ref([allAccountsValue]), query = ref(''), positionType = ref('ALL'), positionAccount = ref('ALL'), positionAccountType = ref('ALL')
 const globalAccountSearch = ref('')
 const assetsVisible = ref(true), assetsCollapsed = ref(false)
@@ -242,9 +244,9 @@ const appliedTradeFilters = ref({ symbol: '', side: 'ALL', openClose: 'ALL', ord
 const sortState = ref({ prop: null, direction: null })
 const orderSortState = ref({ prop: null, direction: null })
 const tradeSortState = ref({ prop: null, direction: null })
-const positionColumnDefaults = columnOptionsFor('positions').map(([id]) => id).filter(id => !['orderRemark', 'traderRemark'].includes(id))
+const columnOptions = columnOptionsFor('positions').filter(([id]) => id !== 'totalProfit')
+const positionColumnDefaults = columnOptions.map(([id]) => id).filter(id => !['orderRemark', 'traderRemark'].includes(id))
 const visibleColumnKeys = ref([...positionColumnDefaults])
-const columnOptions = columnOptionsFor('positions')
 const orderColumnDefaults = columnOptionsFor('orders').map(([id]) => id)
 const orderVisibleColumnKeys = ref([...orderColumnDefaults])
 const orderColumnOptions = columnOptionsFor('orders')
@@ -299,6 +301,7 @@ const allPositionRows = computed(() => {
   const syncedKeys = new Set([...syncedHtPositions.value, ...replacedDemoPositions].map(row => `${row.account}:${row.code}`))
   const positions = [...syncedHtPositions.value, ...baseRows.filter(row => !syncedKeys.has(`${row.account}:${row.code}`))]
   return projectInstructionPositions(positions, demoOrders.value)
+    .map(row => ({ ...row, marginOccupied: positionMarginInCny(row, demoFxToCny), marginCurrency: 'CNY' }))
 })
 const allRows = computed(() => allPositionRows.value.filter(row => effectiveAccountIds.value.includes(row.account)))
 function positionRowsForAccounts(accountIds) {
@@ -350,6 +353,7 @@ function sortPositionRows(rows) {
   const multiplier = direction === 'ascending' ? 1 : -1
   return [...rows].sort((a, b) => {
     const left = a[prop], right = b[prop]
+    if (prop === 'marginOccupied' && (left == null || right == null)) return Number(left == null) - Number(right == null)
     if (typeof left === 'string') return left.localeCompare(right, 'zh-CN') * multiplier
     return (left - right) * multiplier
   })
@@ -463,7 +467,6 @@ function enrichOrder(order) {
 function accountLabel(id) { const item = accounts.find(value => value.id === id); return item ? `${item.id} - ${item.name}` : id || '--' }
 function accountTypeLabel(id) { const type = accounts.find(value => value.id === id)?.accountType; return accountTypes.includes(type) ? type : '--' }
 function marketLabel(marketValue) { return marketValue === 'HK' ? '港股' : 'A股' }
-function timeLabel(value) { return value ? String(value).slice(-8) : '--' }
 function publishOrderActivityMessage(row, unread = true) {
   const activity = orderActivity(row)
   if (activity === '--') return
@@ -476,29 +479,11 @@ function publishOrderActivityMessage(row, unread = true) {
 function seedOrderActivityMessages() {
   demoOrders.value.filter(row => orderActivity(row) !== '--').reverse().forEach(row => publishOrderActivityMessage(row, false))
 }
-function filledAmount(row) {
-  const quantity = Number(row.filledQuantity)
-  const price = Number(row.filledPrice)
-  return Number.isFinite(quantity) && quantity > 0 && Number.isFinite(price) && price > 0 ? money(quantity * price) : '--'
-}
-function fillProgress(row) {
-  const progress = fillProgressValue(row)
-  return progress === null ? '--' : `${Math.round(progress * 100)}%`
-}
-function fillProgressValue(row) {
-  const quantity = Number(row.quantity)
-  const filledQuantity = Number(row.filledQuantity)
-  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(filledQuantity)) return null
-  return Math.min(1, Math.max(0, filledQuantity / quantity))
-}
 function orderSortValue(row, prop) {
   if (prop === 'fillProgress') return fillProgressValue(row) ?? -1
   if (prop === 'filledAmount') return Number(row.filledQuantity || 0) * Number(row.filledPrice || 0)
   if (prop === 'canceledValue') return Number(row.canceledAmount || row.canceledQuantity) || 0
   return Number(row[prop]) || 0
-}
-function canceledOrderValue(row) {
-  return row.inputAmount != null && row.canceledAmount ? `${money(row.canceledAmount)} ${currencyFor(row)}` : row.canceledQuantity ? sharesWithUnit(row.canceledQuantity) : '--'
 }
 function exportedOrderAmount(row) {
   if (row.inputAmount !== null && row.inputAmount !== undefined) return money(row.inputAmount)
@@ -547,35 +532,27 @@ function clearOrderFilters() { orderFilters.value = { orderNo: '', symbol: '', s
 function applyTradeFilters() { appliedTradeFilters.value = { ...tradeFilters.value }; tradeSortState.value = { prop: null, direction: null } }
 function clearTradeFilters() { tradeFilters.value = { symbol: '', side: 'ALL', openClose: 'ALL', orderType: 'ALL' }; applyTradeFilters() }
 function clearFilters() { query.value = ''; positionType.value = 'ALL'; positionAccount.value = 'ALL'; positionAccountType.value = 'ALL'; sortState.value = { prop: null, direction: null }; table.value?.clearFilter(); applyFilters() }
-function downloadCsv(filename, header, records) {
-  const csv = [header, ...records].map(record => record.map(value => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\n')
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' }))
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(link.href)
-}
 function exportPositions(rows = sortedRows.value) {
-  const header = ['多空方向', '证券代码', '证券名称', '持仓均价', '最新价', '期初数量', '持仓数量', '可用数量', '市值', '占用保证金', '保证金率', '总盈亏', '浮动盈亏', '当日实现盈亏', '下单账户', '账户类型', '市场', '币种', '订单类型', '执行算法', '下单备注', '交易员备注']
-  const records = rows.map(row => [row.direction, `${row.code}.${row.market}`, row.name, formatPrice(row.cost, row.market), formatPrice(row.price, row.market), number(row.opening), number(row.qty), number(row.available), money(row.value), money(row.marginOccupied), `${row.marginRate}%`, signedMoney(row.totalProfit), signedMoney(row.floatingProfit), signedMoney(row.dailyRealizedProfit), accountLabel(row.account), accountTypeLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.algorithm || '--', row.orderRemark || '--', row.traderRemark || '--'])
-  downloadCsv('持仓列表.csv', header, records)
+  const header = ['多空方向', '证券代码', '证券名称', '持仓均价', '最新价', '期初数量', '持仓数量', '可用数量', '市值', '保证金占用(CNY)', '保证金率', '浮动盈亏', '当日实现盈亏', '下单账户', '账户类型', '市场', '币种', '订单类型', '执行算法', '下单备注', '交易员备注']
+  const records = rows.map(row => [row.direction, `${row.code}.${row.market}`, row.name, formatPrice(row.cost, row.market), formatPrice(row.price, row.market), number(row.opening), number(row.qty), number(row.available), money(row.value), row.marginOccupied == null ? '--' : money(row.marginOccupied), `${row.marginRate}%`, signedMoney(row.floatingProfit), signedMoney(row.dailyRealizedProfit), accountLabel(row.account), accountTypeLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.algorithm || '--', row.orderRemark || '--', row.traderRemark || '--'])
+  return downloadXls('持仓列表', header, records)
 }
 function exportOrders(rows = orders.value) {
   const header = ['证券代码', '证券名称', '订单状态', '方向', '订单属性', '订单限价', '订单数量', '订单金额', '已成数量', '成交均价', '成交金额', '撤单数量', '撤单金额', '冻结保证金', '保证金率', '订单编号', '订单时间', '下单账户', '市场', '币种', '订单类型', '执行算法', '下单备注', '订单动态', '开平方向', '挂单数量']
   const records = rows.map(row => [
     row.code, row.name, row.status, row.side === 'buy' ? '买' : '卖', row.type === 'market' ? '市价单' : '限价单',
-    row.price === null ? '--' : formatPrice(row.price, row.market), number(row.quantity), exportedOrderAmount(row), row.filledQuantity ? number(row.filledQuantity) : '--', row.filledPrice === null ? '--' : formatPrice(row.filledPrice, row.market), filledAmount(row), row.canceledQuantity ? number(row.canceledQuantity) : '--', exportedCanceledAmount(row),
+    orderLimitPrice(row), number(row.quantity), exportedOrderAmount(row), row.filledQuantity ? number(row.filledQuantity) : '--', row.filledPrice === null ? '--' : formatPrice(row.filledPrice, row.market), filledAmount(row), row.canceledQuantity ? number(row.canceledQuantity) : '--', exportedCanceledAmount(row),
     money(row.frozenMargin || 0), `${row.marginRate || 0}%`, row.orderNo, row.orderTime, accountLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.algorithm || '--', row.orderRemark || '--', orderActivity(row), row.openClose === '开' ? '开仓' : '平仓', row.reportQuantity ? number(row.reportQuantity) : '--',
   ])
-  downloadCsv('订单记录.csv', header, records)
+  return downloadXls('订单记录', header, records)
 }
 function exportTrades(rows = sortedTrades.value) {
-  const header = ['方向', '证券代码', '证券名称', '成交均价', '成交数量', '成交金额', '成交时间', '下单时间', '成交编号', '订单编号', '交易日期', '下单账户', '市场', '币种', '订单类型', '开平方向']
+  const header = ['方向', '证券代码', '证券名称', '成交均价', '成交数量', '成交金额', '成交时间', '订单时间', '成交编号', '订单编号', '交易日期', '下单账户', '市场', '币种', '订单类型', '开平方向']
   const records = rows.map(row => [
     row.side === 'buy' ? '买' : '卖', row.code, row.name, formatPrice(row.filledPrice, row.market), number(row.filledQuantity), money(row.filledAmount),
     timeLabel(row.filledTime), timeLabel(row.orderTime), row.tradeNo, row.entrustNo, row.tradeDate, accountLabel(row.account), marketLabel(row.market), currencyFor(row), row.orderType || '--', row.openClose === '开' ? '开仓' : '平仓',
   ])
-  downloadCsv('成交记录.csv', header, records)
+  return downloadXls('成交记录', header, records)
 }
 function exportTrsPoolOrders(rows = trsPoolExportRows.value) {
   const header = ['客户名', '客户编号', '交易账户', '交易类型', '订单类型', '标的物名称', '方向', '订单属性', '订单价格', '下单数量', '下单金额', '提交时间', '订单编号', '处理人', '处理时间']
@@ -583,11 +560,11 @@ function exportTrsPoolOrders(rows = trsPoolExportRows.value) {
     row.customer, row.customerCode, row.account, row.tradeType, row.standard, row.underlying, row.direction, row.attribute,
     row.price, row.quantity, row.amount, row.submittedAt, row.orderNo, row.handler || '--', row.processedAt || '--',
   ])
-  downloadCsv('HT请求订单.csv', header, records)
+  return downloadXls('HT请求订单', header, records)
 }
 function openTrsPoolExport({ rows, dateRange }) {
   trsPoolExportRows.value = rows
-  confirmExport('trsPool', dateRange)
+  return confirmExport('trsPool', dateRange)
 }
 function exportRowDate(target, row) {
   if (target === 'positions') return row.positionDate
@@ -608,12 +585,10 @@ function exportRowsFor(target, dateRange = [], accountIds = null) {
     return date >= startDate && date <= endDate
   })
 }
-function confirmExport(target, dateRange = [], accountIds = null) {
+async function confirmExport(target, dateRange = [], accountIds = null) {
   const rows = exportRowsFor(target, dateRange, accountIds)
-  if (target === 'positions') exportPositions(rows)
-  if (target === 'orders') exportOrders(rows)
-  if (target === 'trades') exportTrades(rows)
-  if (target === 'trsPool') exportTrsPoolOrders(rows)
+  const download = { positions: exportPositions, orders: exportOrders, trades: exportTrades, trsPool: exportTrsPoolOrders }[target]
+  try { await download(rows) } catch { ElMessage.error('导出未完成，请重试') }
 }
 function refreshTable() { tableRefreshKey.value += 1 }
 function chooseDock(value) { dock.value = value; if(value === 'floating' && workspace.value) floating.value = {x:Math.max(0, workspace.value.clientWidth-350),y:12,width:340,height:Math.min(650,workspace.value.clientHeight-12)} }
@@ -1079,7 +1054,7 @@ const recordTableContext = {
   tableRefreshKey, sortState, positionColumnDefaults, visibleColumnKeys, columnOptions, filtered, sortedRows, applyFilters,
   clearFilters, confirmExport, refreshTable, toggleSort, loadPositionIntoTicket, openClosePosition, openChaseOrder, openOrderHistory,
   orderStatusOptions, orderFilters, orderFilterBar, visibleOrderFilterCount, orderSortState, orderColumnDefaults, orderVisibleColumnKeys, orderColumnOptions,
-  sortedOrders, timeLabel, filledAmount, fillProgress, fillProgressValue, canceledOrderValue, orderActivity, applyOrderFilters, clearOrderFilters, toggleOrderSort,
+  sortedOrders, timeLabel, filledAmount, orderLimitPrice, fillProgressValue, canceledOrderValue, orderActivity, applyOrderFilters, clearOrderFilters, toggleOrderSort,
   toggleOrderStatus, selectAllOrderStatuses, invertOrderStatuses, orderRowClassName, orderStatusVisual, tradeFilters, tradeColumnDefaults, tradeVisibleColumnKeys,
   tradeColumnOptions, tradeSortState, toggleTradeSort, applyTradeFilters, clearTradeFilters,
 }

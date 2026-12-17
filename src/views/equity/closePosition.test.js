@@ -1,3 +1,4 @@
+import { positionMarginInCny } from './positionCurrency.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -58,10 +59,10 @@ test('腾讯冻结持仓独立于原订单种子，仅出现在自营一号账�
   assert.equal(zeroAvailablePosition.available, zeroAvailablePosition.qty - zeroAvailablePosition.pendingSell)
   assert.equal(zeroAvailablePosition.currency, 'HKD')
   const accountId = { value: 'TZS_T0' }
-  const context = { accounts, brokerAccounts, variantRows, zeroAvailablePosition, accountId,
+  const context = { positionMarginInCny, accounts, brokerAccounts, variantRows, zeroAvailablePosition, accountId,
     computed: fn => ({ get value() { return fn() } }), projectInstructionPositions, syncedHtPositions: { value: [] }, demoOrders: { value: [] } }
   const state = new Function(...Object.keys(context),
-    [source('accountPosition'), source('instruments'), source('allPositionRows'), 'return { instruments, allPositionRows }'].join('\n'))(...Object.values(context))
+    [source('demoFxToCny'), source('accountPosition'), source('instruments'), source('allPositionRows'), 'return { instruments, allPositionRows }'].join('\n'))(...Object.values(context))
   assert.equal(state.instruments.value.length, 13)
   accountId.value = 'TZS_T1'
   assert.equal(state.instruments.value.length, 12)
@@ -69,4 +70,5 @@ test('腾讯冻结持仓独立于原订单种子，仅出现在自营一号账�
   assert.equal(state.allPositionRows.value.length, 61)
   assert.equal(demoRows.length, 1)
   assert.equal(demoRows[0].account, 'TZS_T0')
+  assert.equal(demoRows[0].marginOccupied, zeroAvailablePosition.marginOccupied * 0.92)
 })

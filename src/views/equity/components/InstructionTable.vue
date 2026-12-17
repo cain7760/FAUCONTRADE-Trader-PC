@@ -7,7 +7,8 @@ import { money, number, price as formatPrice } from '../variantData'
 import { exceptionInstruction } from '../instructionException.js'
 import { channelSourceLabel } from '../channelSource'
 import { canRecordInstructionDeal, canTransferInstruction, instructionStatusLabel, instructionStatuses } from '../instructionStatus'
-import { currencyFor, fitNumericColumns, moneyWithUnit, sharesWithUnit } from '../tradingPresentation'
+import FillProgress from '../../../components/trading/FillProgress.vue'
+import { timeLabel, filledAmount, fillProgressValue, canceledOrderValue, orderActivity, orderLimitPrice, orderValueWithUnit, currencyFor, fitNumericColumns, moneyWithUnit, sharesWithUnit } from '../tradingPresentation'
 import TradingTable from '../../../components/trading/TradingTable.vue'
 import OrderStatusTag from '../../../components/trading/OrderStatusTag.vue'
 import CancelOrderIcon from '../../../components/trading/CancelOrderIcon.vue'
@@ -20,14 +21,14 @@ const props = defineProps({ initialId: [String, Number], exceptionView: Boolean,
 const emit = defineEmits(['chase', 'amend', 'cancel', 'record-deal', 'transfer-exception', 'select-instruction', 'bulk-cancel', 'update:detailHeight'])
 const processingStatus = row => row.exceptionStage === 'done' ? '已处理' : '待处理'
 const columns = [
-  ['code', '标的代码', 70], ['name', '标的名称', 74], ['side', '买卖', 44],
+  ['code', '证券代码', 70], ['name', '证券名称', 74], ['side', '方向', 44],
   ...(props.exceptionView ? [['exceptionStage', '处理状态', 90]] : []),
-  ['price', '订单限价', 80], ['quantity', '订单数量/金额', 108], ['filledQuantity', '成交数量', 80],
-  ['progress', '完成进度', 88], ['filledPrice', '成交均价', 80], ['filledAmount', '成交金额', 100],
+  ['price', '订单限价', 88], ['quantity', '订单数量/金额', 108], ['filledQuantity', '已成数量', 80],
+  ['progress', '成交进度', 88], ['filledPrice', '成交均价', 80], ['filledAmount', '成交金额', 100],
   ['attribute', '订单属性', 66], ['canceled', '撤单数量/金额', 112],
-  ['frozenMargin', '冻结保证金', 112], ['marginRate', '保证金率', 80], ['feedback', '反馈信息', 114],
-  ['orderNo', '订单编号', 120], ['orderTime', '下单时间', 132], ['account', '下单账户', 132], ['brokerAccount', '内部上手方账户', 148],
-  ['source', '渠道来源', 110], ['orderType', '订单类型', 66], ['market', '市场', 48], ['currency', '币种', 48], ['openClose', '开平', 48],
+  ['frozenMargin', '冻结保证金', 112], ['marginRate', '保证金率', 80], ['feedback', '订单动态', 168],
+  ['orderNo', '订单编号', 120], ['orderTime', '订单时间', 132], ['account', '下单账户', 132], ['brokerAccount', '内部上手方账户', 148],
+  ['source', '渠道来源', 110], ['orderType', '订单类型', 66], ['market', '市场', 48], ['currency', '币种', 48], ['openClose', '开平方向', 72],
   ['reportQuantity', '挂单数量', 80], ['status', '指令状态', 90],
 ]
 const columnOptions = columns.map(([key, label]) => [key, label])
@@ -174,13 +175,11 @@ function resetFilters() { filters.value = defaultFilters(); appliedFilters.value
 defineExpose({ clearSelection: () => { table.value?.clearSelection(); selectedRows.value = [] } })
 const accountName = id => { const account = props.accounts.find(item => item.id === id); return account ? `${id} - ${account.name}` : id || '--' }
 const amountOrQuantity = row => row.inputAmount != null || row.orderValueMode === 'amount' ? moneyWithUnit(row.orderValueNumber ?? row.inputAmount ?? row.estimate) : sharesWithUnit(row.quantity)
-const cancelValue = row => row.canceledAmount ? `${money(row.canceledAmount)} CNY` : row.canceledQuantity ? number(row.canceledQuantity) : '--'
 const numericColumns = new Set(['price', 'quantity', 'reportQuantity', 'filledQuantity', 'progress', 'filledPrice', 'filledAmount', 'canceled', 'frozenMargin', 'marginRate'])
-const progress = row => row.quantity ? Math.min(100, Math.round((row.filledQuantity || 0) / row.quantity * 100)) : 0
 function numericSortValue(row, key) {
   let value
   if (key === 'quantity') value = row.inputAmount != null || row.orderValueMode === 'amount' ? row.orderValueNumber ?? row.inputAmount ?? row.estimate : row.quantity
-  else if (key === 'progress') value = progress(row)
+  else if (key === 'progress') value = fillProgressValue(row)
   else if (key === 'filledAmount') value = row.filledQuantity && row.filledPrice != null ? row.filledQuantity * row.filledPrice : null
   else if (key === 'canceled') value = row.canceledAmount || row.canceledQuantity || null
   else value = ['reportQuantity', 'filledQuantity', 'frozenMargin', 'marginRate'].includes(key) ? row[key] ?? 0 : row[key]
@@ -197,7 +196,6 @@ const shown = (row, key) => {
     case 'quantity': return amountOrQuantity(row)
     case 'reportQuantity': case 'filledQuantity': case 'canceledQuantity': return withoutShareUnit(sharesWithUnit(row[key] || 0))
     case 'filledPrice': return row.filledPrice == null ? '--' : formatPrice(row.filledPrice, row.market)
-    case 'canceled': return cancelValue(row)
     case 'frozenMargin': return moneyWithUnit(row.frozenMargin || 0)
     case 'marginRate': return `${row.marginRate || 0}%`
     case 'filledAmount': return row.filledQuantity && row.filledPrice != null ? moneyWithUnit(row.filledQuantity * row.filledPrice) : '--'
@@ -213,16 +211,25 @@ const shown = (row, key) => {
   }
 }
 function mainShown(row, key) {
-  if (key === 'status') return instructionStatusLabel(row)
-  return ['quantity', 'filledAmount', 'canceled', 'frozenMargin'].includes(key)
-    ? shown(row, key).replace(/\s(?:CNY|HKD|USD)$/, '')
-    : shown(row, key)
+  switch (key) {
+    case 'status': return instructionStatusLabel(row)
+    case 'price': return orderLimitPrice(row)
+    case 'quantity': return orderValueWithUnit(row)
+    case 'filledQuantity': case 'reportQuantity': return row[key] ? number(row[key]) : '--'
+    case 'filledPrice': return row.filledPrice > 0 ? formatPrice(row.filledPrice, row.market) : '--'
+    case 'filledAmount': return filledAmount(row)
+    case 'canceled': return withoutShareUnit(canceledOrderValue(row))
+    case 'frozenMargin': return money(row.frozenMargin || 0)
+    case 'feedback': return orderActivity(row)
+    case 'orderTime': return timeLabel(row.orderTime)
+    default: return shown(row, key)
+  }
 }
 const statusVisualAliases = { 已成交: '全成', 成交取消: '交易取消', 取消交易: '交易取消', 废单: '拒单', '待改[部成]': '待改', 改单待审核: '待改', 撤单待审核: '待改' }
 function statusVisual(status) {
   return props.orderStatusVisual(statusVisualAliases[status] ?? status)
 }
-const mainColumnClasses = { status: 'order-status-column', exceptionStage: 'order-status-column', progress: 'instruction-progress-column', frozenMargin: 'frozen-margin-column' }
+const mainColumnClasses = { price: 'order-price-gap-column', status: 'order-status-column', exceptionStage: 'order-status-column', progress: 'instruction-progress-column', frozenMargin: 'frozen-margin-column' }
 function mainColumnAlign(key) {
   if (key === 'status' || key === 'exceptionStage') return 'center'
   return numericColumns.has(key) && key !== 'progress' ? 'right' : 'left'
@@ -296,16 +303,10 @@ const detailColumns = computed(() => childTab.value === 'entrustments' ? childCo
     <el-table-column v-for="[key, label, width] in visibleColumns" :key="key" :fixed="['code', 'name'].includes(key) ? 'left' : false" :label="label" :width="width" :align="mainColumnAlign(key)" :header-align="mainColumnAlign(key)" :class-name="mainColumnClasses[key] || ''" :label-class-name="mainColumnClasses[key] || ''" show-overflow-tooltip>
       <template v-if="numericColumns.has(key)" #header><SortHeader :label="label" numeric :direction="sortState.key === key ? sortState.direction : null" @sort="toggleSort(key)" /></template>
       <template #default="{ row }">
-        <span v-if="key === 'progress'" class="instruction-progress">
-          <svg class="instruction-progress-ring" viewBox="0 0 24 24" aria-hidden="true">
-            <circle class="instruction-progress-ring-track" cx="12" cy="12" r="9" />
-            <circle class="instruction-progress-ring-value" cx="12" cy="12" r="9" pathLength="100" :stroke-dasharray="`${progress(row)} 100`" />
-          </svg>
-          <span>{{ progress(row) }}%</span>
-        </span>
+        <FillProgress v-if="key === 'progress'" :value="fillProgressValue(row)" />
         <OrderStatusTag v-else-if="key === 'status'" :label="mainShown(row, key)" :visual="statusVisual(mainShown(row, key))" />
         <OrderStatusTag v-else-if="key === 'exceptionStage'" :label="processingStatus(row)" :visual="{ tone: row.exceptionStage === 'done' ? 'success' : 'exception' }" />
-        <span v-else-if="key === 'side'" class="instruction-side" :class="`is-${row.side}`">{{ mainShown(row, key) }}</span>
+        <span v-else-if="key === 'side'" :class="row.side === 'buy' ? 'up' : 'down'">{{ mainShown(row, key) }}</span>
         <span v-else-if="key === 'orderType'" class="order-type-tag" :class="row.orderType === '手工单' ? 'is-manual' : 'is-system'">{{ mainShown(row, key) }}</span>
         <span v-else :class="{ 'instruction-number': numericColumns.has(key) }">{{ mainShown(row, key) }}</span>
       </template>
@@ -324,7 +325,7 @@ const detailColumns = computed(() => childTab.value === 'entrustments' ? childCo
       </template>
     </el-table-column>
     <el-table-column label="操作" :width="exceptionView ? 72 : 96" fixed="right" align="center" class-name="operation-column" label-class-name="operation-column">
-      <template #header><span class="operation-column-header"><span>操作</span><ColumnConfigPopover v-model="visibleColumnKeys" :options="columnOptions" :defaults="columnDefaults" :label-overrides="{ status: '指令状态', orderTime: '下单时间' }" /></span></template>
+      <template #header><span class="operation-column-header"><span>操作</span><ColumnConfigPopover v-model="visibleColumnKeys" :options="columnOptions" :defaults="columnDefaults" :label-overrides="{ status: '指令状态' }" /></span></template>
       <template #default="{ row }">
         <slot v-if="exceptionView" name="action" :row="row" />
         <div v-else class="order-row-actions">
@@ -429,11 +430,6 @@ const detailColumns = computed(() => childTab.value === 'entrustments' ? childCo
 .instruction-table .operation-tooltip:has(> button:disabled) { cursor: not-allowed; }
 .variants-app .positions-pane .instruction-table th.el-table__cell.frozen-margin-column .cell,.variants-app .positions-pane .instruction-table td.el-table__cell.frozen-margin-column .cell{padding-right:8px}
 .variants-app .positions-pane .instruction-table th.el-table__cell.instruction-progress-column .cell,.variants-app .positions-pane .instruction-table td.el-table__cell.instruction-progress-column .cell{padding-left:16px}
-.variants-app .instruction-table .instruction-progress{display:inline-flex;align-items:center;gap:6px;vertical-align:middle;white-space:nowrap;font-variant-numeric:tabular-nums}
-.variants-app .instruction-table .instruction-progress-ring{width:20px;height:20px;flex:none;transform:rotate(-90deg)}
-.variants-app .instruction-table .instruction-progress-ring circle{fill:none;stroke-width:2.5}
-.variants-app .instruction-table .instruction-progress-ring-track{stroke:#41464e}
-.variants-app .instruction-table .instruction-progress-ring-value{stroke:#bb984a;stroke-linecap:round}
 .instruction-workspace{container-type:inline-size;grid-template-rows:auto minmax(0,1fr) 10px minmax(0,1fr)}
 .instruction-resize-handle{z-index:1;display:grid;place-items:center;width:100%;height:10px;padding:0;border:0;background:transparent;cursor:ns-resize;touch-action:none}
 .instruction-resize-handle span{display:block;width:28px;height:3px;border-radius:3px;background:#535961;transition:background .15s ease}

@@ -27,8 +27,8 @@ function appendTick() {
   if (!props.symbol?.code) return
   ticks.value = [createTick(props.symbol), ...ticks.value].slice(0, 17)
 }
-watch(() => props.symbol?.code, () => resetTicks(props.symbol), { immediate: true })
-onMounted(() => { tickTimer = window.setInterval(appendTick, 900) })
+watch(() => props.symbol?.code, () => { if (!props.hideTicks) resetTicks(props.symbol) }, { immediate: true })
+onMounted(() => { if (!props.hideTicks) tickTimer = window.setInterval(appendTick, 900) })
 onBeforeUnmount(() => window.clearInterval(tickTimer))
 </script>
 <template>

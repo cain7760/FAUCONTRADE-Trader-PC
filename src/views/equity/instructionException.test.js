@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canTransferInstruction, instructionStatuses } from './instructionStatus.js'
-import { adjustExceptionDeals, exceptionInstruction, fillTotals, remainingFillQuantity, updateExceptionDraft } from './instructionException.js'
+import { adjustExceptionDeals, draftDealAmount, exceptionInstruction, fillTotals, remainingFillQuantity, updateExceptionDraft } from './instructionException.js'
 
 test('仅执行中的指定状态可转异常，待改和待撤还需报单数量为正', () => {
   for (const [instructionStatusCode] of instructionStatuses) {
@@ -66,14 +66,14 @@ test('批量调整按委托整体校验，排序后仍逐笔对应，保留已�
     ],
   })
   const [line] = order.entrustments
-  const adjust = (draftQuantity, draftAmount) => adjustExceptionDeals(order, line, [
-    { index: 4, draftQuantity, draftAmount },
-    { index: 1, draftQuantity: '150', draftAmount: '1800.75' },
+  const adjust = (draftQuantity, draftPrice) => adjustExceptionDeals(order, line, [
+    { index: 4, draftQuantity, draftPrice },
+    { index: 1, draftQuantity: '150', draftPrice: '12.005' },
   ])
-  for (const [quantity, amount] of [[51, 100], [0, 10], [1.2, 100], [50, ''], [50, -1], [50, 'abc']]) {
-    assert.ok(adjust(quantity, amount).error)
+  for (const [quantity, price] of [[51, 100], [0, 10], [1.2, 100], [50, ''], [50, -1], [50, 'abc']]) {
+    assert.ok(adjust(quantity, price).error)
   }
-  const { changes, deals } = adjust('50', '600')
+  const { changes, deals } = adjust('50', '12')
   assert.equal(changes.length, 2)
   assert.equal(order.deals[0].filledQuantity, 100)
   assert.equal(deals[0].filledQuantity, 150)
@@ -99,7 +99,7 @@ test('成交明细按有效成交量加权，取消后可在同一委托补录',
   assert.equal(fillTotals(order.deals).filledPrice, 11.5)
   const [line] = order.entrustments
   const cancel = { index: 2, status: '待取消' }
-  const add = { index: 3, isNew: true, entrustNo: 'A', draftQuantity: 200, draftAmount: 3200 }
+  const add = { index: 3, isNew: true, entrustNo: 'A', draftQuantity: 200, draftPrice: 16 }
   assert.ok(adjustExceptionDeals(order, line, [add]).error)
   const { deals } = adjustExceptionDeals(order, line, [add, cancel])
   assert.equal(deals[1].status, '成交取消')
@@ -118,13 +118,13 @@ test('待处理与已处理均只能取消原始成交，手动新增后可再�
     }
     const order = exceptionInstruction(source)
     const [line] = order.entrustments
-    const edit = { index: 1, draftQuantity: 50, draftAmount: 600, manualEntry: true, isNew: true }
+    const edit = { index: 1, draftQuantity: 50, draftPrice: 12, manualEntry: true, isNew: true }
     assert.deepEqual(adjustExceptionDeals(order, line, [edit]).changes, [])
-    const add = { index: 2, entrustNo: 'A', isNew: true, draftQuantity: 100, draftAmount: 1200 }
+    const add = { index: 2, entrustNo: 'A', isNew: true, draftQuantity: 100, draftPrice: 12 }
     source.exceptionDeals = adjustExceptionDeals(order, line, [{ index: 1, status: '待取消' }, add]).deals
     const reopened = exceptionInstruction(source)
     const result = adjustExceptionDeals(reopened, reopened.entrustments[0], [
-      edit, { index: 2, draftQuantity: 80, draftAmount: 1040 },
+      edit, { index: 2, draftQuantity: 80, draftPrice: 13 },
     ])
     assert.equal(result.changes.length, 1)
     assert.equal(result.deals[0].status, '成交取消')
@@ -134,29 +134,34 @@ test('待处理与已处理均只能取消原始成交，手动新增后可再�
   }
 })
 
-test('手动成交按最近输入的均价或金额联动，数量清空后重新计算', () => {
+test('手动成交金额只读，显示与提交均按均价乘以数量计算', () => {
   const row = { isNew: true, index: 1, entrustNo: 'A' }
   updateExceptionDraft(row, 'draftPrice', '26.45')
-  assert.equal(row.draftAmount, '')
+  assert.equal(draftDealAmount(row), '')
   updateExceptionDraft(row, 'draftQuantity', '250000')
-  assert.equal(row.draftAmount, 6612500)
+  assert.equal(draftDealAmount(row), 6612500)
   updateExceptionDraft(row, 'draftQuantity', '100')
-  assert.equal(row.draftAmount, 2645)
+  assert.equal(draftDealAmount(row), 2645)
   updateExceptionDraft(row, 'draftAmount', '2643.50')
-  assert.equal(row.draftPrice, 26.435)
+  assert.equal(row.draftAmount, undefined)
+  assert.equal(row.draftPrice, '26.45')
   updateExceptionDraft(row, 'draftQuantity', '')
-  assert.equal(row.draftPrice, '')
+  assert.equal(draftDealAmount(row), '')
+  assert.equal(row.draftPrice, '26.45')
   updateExceptionDraft(row, 'draftQuantity', '300')
-  assert.equal(row.draftPrice, 8.811667)
+  updateExceptionDraft(row, 'draftPrice', '26.435')
+  assert.equal(draftDealAmount(row), 7930.5)
   const order = { deals: [], quantity: 300, filledQuantity: 0 }
   const line = { entrustNo: 'A', quantity: 300 }
-  const [saved] = adjustExceptionDeals(order, line, [row]).deals
-  assert.equal(saved.filledAmount, 2643.5)
-  assert.equal(saved.filledPrice, 2643.5 / 300)
-  assert.equal(saved.draftBasis, undefined)
-  updateExceptionDraft(row, 'draftPrice', '0')
-  assert.equal(row.draftAmount, '')
-  assert.match(adjustExceptionDeals(order, line, [row]).error, /成交均价/)
+  const [saved] = adjustExceptionDeals(order, line, [{ ...row, draftAmount: 999 }]).deals
+  assert.equal(saved.filledAmount, 7930.5)
+  assert.equal(saved.filledPrice, 26.435)
+  assert.equal(saved.draftAmount, undefined)
+  for (const value of ['', '0', 'abc']) {
+    updateExceptionDraft(row, 'draftPrice', value)
+    assert.equal(draftDealAmount(row), '')
+    assert.match(adjustExceptionDeals(order, line, [row]).error, /成交均价/)
+  }
 })
 
 test('原始成交和已取消成交不响应联动输入', () => {
@@ -164,4 +169,23 @@ test('原始成交和已取消成交不响应联动输入', () => {
     updateExceptionDraft(row, 'draftPrice', '10')
     assert.equal(row.draftPrice, undefined)
   }
+})
+
+test('成交均价含涨跌停两端，越界阻止新增和再次修改，取消不受影响', () => {
+  const quote = { limitDown: 24.01, limitUp: 29.35 }
+  const order = { deals: [], quantity: 100, filledQuantity: 0 }
+  const line = { entrustNo: 'A', quantity: 100 }
+  const add = draftPrice => adjustExceptionDeals(order, line, [
+    { index: 1, isNew: true, entrustNo: 'A', draftQuantity: 100, draftPrice },
+  ], quote)
+  assert.match(add('24.009').error, /低于跌停价/)
+  assert.match(add('29.351').error, /高于涨停价/)
+  assert.equal(add('24.01').deals[0].filledPrice, 24.01)
+  const filled = { ...order, filledQuantity: 100, deals: add('29.35').deals }
+  const update = status => adjustExceptionDeals(filled, { ...line, filledQuantity: 100 }, [
+    { index: 1, draftPrice: 30, draftQuantity: 100, status },
+  ], quote)
+  assert.match(update('已成交').error, /高于涨停价/)
+  assert.equal(update('待取消').deals[0].status, '成交取消')
+  assert.equal(filled.deals[0].filledPrice, 29.35)
 })

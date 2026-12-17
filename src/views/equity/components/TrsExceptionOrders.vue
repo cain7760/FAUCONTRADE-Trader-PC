@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, ref } from 'vue'
+import { computed, inject, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import BaseDialog from '../../../components/BaseDialog.vue'
@@ -8,10 +8,10 @@ import InstructionTable from './InstructionTable.vue'
 import InstructionDetailTable from './InstructionDetailTable.vue'
 import { accounts } from '../fixtures'
 import { tradingContextKey } from '../tradingContext'
-import { number } from '../variantData'
+import { marketInstruments, number, price as formatPrice } from '../variantData'
 import { marketClock } from '../../../domain/orders/marketSession.js'
 import { exceptionOrderSources, exceptionStageOf, findInstructionSourceOrder, issueBindingDealNo } from '../trsOrderStore'
-import { adjustExceptionDeals, canEditExceptionDeal, dealAmount, exceptionInstruction, updateExceptionDraft } from '../instructionException.js'
+import { adjustExceptionDeals, canEditExceptionDeal, dealAmount, draftDealAmount, exceptionInstruction, exceptionPriceError, updateExceptionDraft } from '../instructionException.js'
 
 const emit = defineEmits(['finish-ht'])
 const { exceptionTargetId, demoOrders, orderStatusVisual, applyInstructionCustomerFeedback } = inject(tradingContextKey)
@@ -48,8 +48,18 @@ useDialogShortcuts(computed(() => Boolean(dialog.value)), {
 const error = ref('')
 const titles = { modify: '修改申报成交', finish: '转正常' }
 const current = computed(() => instructions.value.find(row => row.id === dialog.value?.id))
+const quote = computed(() => marketInstruments.find(item => item.code === current.value?.code && item.market === current.value?.market))
 const line = computed(() => current.value?.entrustments.find(row => row.entrustNo === dialog.value?.entrustNo))
 const editing = computed(() => dialog.value?.action === 'modify')
+const priceErrors = computed(() => {
+  const errors = new Map()
+  for (const row of dialog.value?.rows ?? []) {
+    if (!canEditExceptionDeal(row)) continue
+    const message = exceptionPriceError(row.draftPrice, quote.value)
+    if (message) errors.set(row.index, message)
+  }
+  return errors
+})
 const pendingCancelCount = computed(() => dialog.value?.rows?.filter(row => row.status === '待取消').length ?? 0)
 const editorColumns = [
   ['code', '标的代码', 76], ['name', '标的名称', 80], ['side', '买卖方向', 66],
@@ -90,7 +100,7 @@ function openEditor(order, entrust, shown, statusVisual) {
   selectedLine.value = { id: order.id, entrustNo: entrust.entrustNo }
   const rows = visibleDeals(order).map(row => ({
     ...row, draftPrice: canEditExceptionDeal(row) ? Number(row.filledPrice.toFixed(6)) : '',
-    draftQuantity: row.filledQuantity, draftAmount: dealAmount(row),
+    draftQuantity: row.filledQuantity,
   }))
   error.value = ''
   dialog.value = {
@@ -98,13 +108,18 @@ function openEditor(order, entrust, shown, statusVisual) {
     nextIndex: Math.max(0, ...order.deals.map(row => row.index)) + 1,
   }
 }
-function addDraft() {
+const batchTable = ref(null)
+async function addDraft() {
+  const index = dialog.value.nextIndex++
   const { code, name, side, type, account, orderNo, orderTime, market, openClose, entrustNo, systemOrderId } = line.value
   dialog.value.rows.push({
     code, name, side, type, account, orderNo, orderTime, market, openClose, entrustNo, systemOrderId,
-    index: dialog.value.nextIndex++, isNew: true, status: '待新增', draftPrice: '', draftQuantity: '', draftAmount: '',
+    index, isNew: true, status: '待新增', draftPrice: '', draftQuantity: '',
   })
   error.value = ''
+  await nextTick()
+  batchTable.value?.querySelector('[data-draft-index="' + index + '"]')?.closest('tr')
+    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 function removeDraft(row) {
   dialog.value.rows.splice(dialog.value.rows.indexOf(row), 1)
@@ -119,7 +134,7 @@ function updateDraft(row, field, value) {
   error.value = ''
 }
 function saveBatch(order, source) {
-  const result = adjustExceptionDeals(order, line.value, dialog.value.rows)
+  const result = adjustExceptionDeals(order, line.value, dialog.value.rows, quote.value)
   if (result.error) {
     error.value = result.error
     return
@@ -234,8 +249,18 @@ function confirm() {
     <BaseDialog v-if="dialog && current" :model-value="true" :title="titles[dialog.action]" :width="editing ? 'min(760px, calc(100vw - 32px))' : 'min(400px, calc(100vw - 32px))'"
       class="variant-confirm exception-dialog" :class="{ 'exception-editor': editing }" align-center append-to-body :append-to="editing ? '.variants-app' : 'body'"
       :close-on-click-modal="false" @update:model-value="dialog = null">
-      <div class="exception-identity">{{ current.name }}({{ current.code }}) · {{ current.orderNo }}</div>
+      <div class="exception-identity">
+        <span>{{ current.name }}({{ current.code }}) · {{ current.orderNo }}</span>
+        <span v-if="priceErrors.size" id="exception-price-error" role="alert">{{ [...new Set(priceErrors.values())].join('，') }}</span>
+      </div>
       <template v-if="editing">
+        <div class="exception-order-facts">
+          <span>涨停价 <b class="is-buy">{{ quote?.limitUp == null ? '--' : formatPrice(quote.limitUp, current.market) }}</b></span>
+          <span>跌停价 <b class="is-sell">{{ quote?.limitDown == null ? '--' : formatPrice(quote.limitDown, current.market) }}</b></span>
+          <span>订单属性 <b>{{ dialog.shown(current, 'attribute') }}</b></span>
+          <span>订单价格 <b>{{ dialog.shown(current, 'price') }}</b></span>
+          <span>方向 <b :class="'is-' + current.side">{{ current.side === 'buy' ? '买入' : '卖出' }}</b></span>
+        </div>
         <div class="exception-batch-summary">
           <span>委托编号 {{ line.entrustNo }}　委托数量 {{ number(line.quantity) }} 股</span>
           <span v-if="pendingCancelCount" role="status" class="exception-cancel-notice">提交后将取消 {{ pendingCancelCount }} 笔成交</span>
@@ -243,12 +268,14 @@ function confirm() {
             <el-icon aria-hidden="true"><Plus /></el-icon>新增成交
           </button>
         </div>
-        <div class="exception-batch-table positions-pane">
+        <div ref="batchTable" class="exception-batch-table positions-pane">
           <InstructionDetailTable :rows="dialog.rows" :action-width="78" empty-text="暂无申报成交"
             :row-class-name="({ row }) => row.status === '待取消' ? 'fill-pending-cancel' : ''"
             :columns="editorColumns" :shown="dialog.shown" :status-visual="dialog.statusVisual">
             <template #filledPrice="{ row }">
               <el-input v-if="canEditExceptionDeal(row)" :model-value="row.draftPrice" size="small" inputmode="decimal"
+                :class="{ 'is-error': priceErrors.has(row.index) }" :aria-invalid="priceErrors.has(row.index)"
+                :aria-describedby="priceErrors.has(row.index) ? 'exception-price-error' : undefined"
                 aria-label="成交均价" @update:model-value="updateDraft(row, 'draftPrice', $event)" />
               <span v-else>{{ dialog.shown(row, 'filledPrice') }}</span>
             </template>
@@ -258,13 +285,12 @@ function confirm() {
               <span v-else>{{ dialog.shown(row, 'filledQuantity') }}</span>
             </template>
             <template #filledAmount="{ row }">
-              <el-input v-if="canEditExceptionDeal(row)" :model-value="row.draftAmount" size="small" inputmode="decimal"
-                aria-label="成交金额" @update:model-value="updateDraft(row, 'draftAmount', $event)" />
+              <el-input v-if="canEditExceptionDeal(row)" :model-value="draftDealAmount(row)" size="small" readonly aria-label="成交金额" />
               <span v-else class="exception-fill-amount">{{ dialog.shown(row, 'filledAmount') }}</span>
             </template>
             <template #action="{ row }">
-              <span v-if="row.status === '成交取消'" class="exception-cancelled">已取消</span>
-              <button v-else-if="row.isNew" type="button" class="exception-cancel-fill" @click="removeDraft(row)">移除</button>
+              <span v-if="row.status === '成交取消'" class="exception-cancelled">成交已取消</span>
+              <button v-else-if="row.isNew" :data-draft-index="row.index" type="button" class="exception-cancel-fill" @click="removeDraft(row)">移除</button>
               <span v-else class="exception-fill-switch" role="group" :aria-label="'成交状态 ' + fillLabel(row)">
                 <button type="button" :aria-pressed="row.status !== '待取消'" @click="setDealStatus(row, '已成交')">成交</button>
                 <button type="button" :aria-pressed="row.status === '待取消'" @click="setDealStatus(row, '待取消')">取消</button>
@@ -272,7 +298,7 @@ function confirm() {
             </template>
           </InstructionDetailTable>
         </div>
-        <div v-if="error" role="alert">{{ error }}</div>
+        <div v-if="error && !priceErrors.size" role="alert">{{ error }}</div>
       </template>
       <p v-else>有效成交 {{ number(current.filledQuantity) }} 股，确定转正常并按「{{ outcomeFor(current) }}」反馈客户吗？确认后该指令将标记为「已处理」。</p>
       <template #footer>
@@ -311,6 +337,10 @@ function confirm() {
 .exception-context { overflow: hidden; text-overflow: ellipsis; color: var(--el-text-color-secondary); }
 .el-dialog.exception-dialog.exception-editor { display: flex; flex-direction: column; height: 520px !important; }
 .exception-editor .el-dialog__body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.exception-order-facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-bottom: 10px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 16px; }
+.exception-order-facts b { margin-left: 4px; color: var(--el-text-color-primary); font-weight: 500; }
+.exception-order-facts .is-buy { color: var(--ft-color-up); }
+.exception-order-facts .is-sell { color: var(--ft-color-down); }
 .exception-batch-summary { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; color: var(--el-text-color-regular); font-size: 12px; }
 .exception-batch-summary .trs-deal-add-record { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--el-color-primary); }
 .exception-batch-summary .trs-deal-add-record:hover { color: #d6b877; }
@@ -318,6 +348,9 @@ function confirm() {
 .exception-batch-table .trading-table th.el-table__cell { height: 30px; padding-block: 0; }
 .variants-app .exception-batch-table .trading-table td.el-table__cell { height: 42px !important; padding-block: 0; }
 .exception-batch-table .exception-fill-amount { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 16px; }
+.exception-editor .exception-identity { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.exception-identity [role="alert"] { font-size: 12px; color: var(--el-color-danger); }
+.exception-batch-table .el-input.is-error .el-input__wrapper { box-shadow: inset 0 0 0 1px #d84e57; }
 .exception-batch-table .el-input { --el-input-height: 28px; }
 .exception-batch-table .el-input__inner { text-align: right; font-variant-numeric: tabular-nums; }
 .exception-batch-table + [role="alert"] { margin-top: 8px; color: var(--el-color-danger); }
@@ -365,9 +398,9 @@ function confirm() {
 .exception-batch-table .exception-cancel-fill:hover { text-decoration: underline; }
 .exception-entrusts .instruction-record-action { min-width: 40px; }
 .exception-entrusts .el-table__row { cursor: pointer; }
-.exception-orders .exception-entrusts .el-table__body tr.current-row > td.el-table__cell {
+.variants-app .exception-orders .exception-entrusts .el-table__body tr.current-row > td.el-table__cell {
   --el-table-current-row-bg-color: #30343c;
-  background: var(--el-table-current-row-bg-color);
+  background: var(--el-table-current-row-bg-color) !important;
 }
 .exception-orders .exception-entrusts .current-row > td:first-child { box-shadow: inset 2px 0 var(--el-color-primary); }
 .exception-dialog .exception-identity { margin-bottom: 12px; }

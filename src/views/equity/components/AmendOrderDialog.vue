@@ -105,6 +105,7 @@ const changed = computed(() => {
     || algorithm.value !== (algorithmDisplay(order.algorithm) || 'DMA')
     || (['POV', 'TWAP', 'VWAP'].includes(algorithm.value) && JSON.stringify([Number(povHours.value), Number(povMinutes.value), Number(povParticipation.value)])
       !== JSON.stringify([Number(order.algorithmParams?.hours ?? 1), Number(order.algorithmParams?.minutes ?? 0), Number(order.algorithmParams?.participation ?? 10)]))
+    || (['POV', 'TWAP', 'VWAP'].includes(algorithm.value) && JSON.stringify(povExecutionTime.value) !== JSON.stringify(order.algorithmParams?.executionTime || null))
     || note.value.trim() !== (order.orderRemark || order.note || '').trim()
 })
 const priceError = computed(() => !isMarket.value && (!Number.isFinite(effectivePrice.value) || effectivePrice.value <= 0) ? '请输入有效的限价。' : '')

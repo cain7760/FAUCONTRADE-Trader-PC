@@ -307,7 +307,7 @@ if (!demoHtExceptionOrders.value.length) {
       history: [...source.history.slice(0, 1)],
       dealRecords: [],
     }
-    order.systemOrders = index === 0 ? createExceptionDemoFills(order) : createInitialSystemOrders(order)
+    order.systemOrders = index === 0 ? createExceptionDemoFills(order) : splitExceptionSample(order, 4)
     order.deal = createDealInfo(order)
     order.remark = index === 0 ? '上手方已成交，等待成交分配。' : '成交已取消，待核对。'
     moveToCloseException(order)
@@ -327,12 +327,29 @@ if (props.exceptionsOnly || props.bindingOnly) {
   }
 }
 
+// 只拆分演示指令，按整手分配已成交与剩余数量，每笔有成交的委托至少分到六手。
+function splitExceptionSample(order, count, shares = 0, price) {
+  const [base] = createInitialSystemOrders(order)
+  const filledCount = Math.min(count, Math.floor(shares / 600))
+  const split = (total, parts, i) =>
+    (Math.floor((i + 1) * total / parts / 100) - Math.floor(i * total / parts / 100)) * 100
+  return Array.from({ length: count }, (_, i) => {
+    const filledQuantity = i < filledCount ? split(shares, filledCount, i) : 0
+    return {
+      ...base, id: order.id + '-system-' + (i + 1),
+      quantity: filledQuantity + split(base.quantity - shares, count, i),
+      filledQuantity, filledPrice: filledQuantity ? price : null,
+      orderStatus: filledQuantity ? '已成交' : base.orderStatus,
+    }
+  })
+}
+
 // 只在初始化样例时拆分回报，切换页面和保存修改时保留原始明细。
 function createExceptionDemoDeals(order) {
   let index = 0
   return exceptionInstruction(order).entrustments.flatMap(line => {
-    const count = 6 + (line.index - 1) % 3
     const lots = (line.filledQuantity || line.quantity) / 100
+    const count = Math.min(lots, 6 + (line.index - 1) % 3)
     const filledPrice = line.filledPrice ?? line.price
     return Array.from({ length: count }, (_, i) => {
       const filledQuantity = (Math.floor((i + 1) * lots / count) - Math.floor(i * lots / count)) * 100
@@ -341,7 +358,7 @@ function createExceptionDemoDeals(order) {
         ...line, index, filledPrice, filledQuantity, filledAmount: Number((filledQuantity * filledPrice).toFixed(2)),
         status: line.filledQuantity ? '已成交' : '成交取消',
         tradeNo: 'CJ' + order.orderNo.slice(-8) + '-' + String(index).padStart(2, '0'),
-        filledTime: order.submittedAt.slice(0, 16) + ':' + String(30 + index),
+        filledTime: order.submittedAt.slice(0, 16) + ':' + String(12 + index),
       }
     })
   })
@@ -360,16 +377,13 @@ function createExceptionSample({ pending, seq, date, orderNo }) {
     quantity: formatCompletedDealQuantity(quantity), quantityValue: quantity, amount: formatPrincipal(instrument.price, quantity),
     submittedAt: date + ' 14:' + minute + ':00', status: 'orderProcessed', dealRecords: [],
   }
-  order.systemOrders = createInitialSystemOrders(order)
   order.deal = createDealInfo(order)
-  const [line] = order.systemOrders
   const ratio = pending ? [0.4, 1, 0, 0.7, 0.5, 0.8][seq % 6] : [1, 0.6, 0, 0.8, 1][seq % 5]
   const shares = Math.round(quantity * ratio)
-  const price = Number((line.price + (buy ? -0.01 : 0.01)).toFixed(2))
+  const price = Number((toNumeric(order.price) + (buy ? -0.01 : 0.01)).toFixed(2))
   const dealNo = 'CJ' + order.orderNo.slice(-8)
-  if (shares) {
-    Object.assign(line, { orderStatus: '已成交', filledPrice: price, filledQuantity: shares, filledTime: date + ' 14:' + minute + ':30', tradeNo: dealNo })
-  }
+  order.systemOrders = splitExceptionSample(order, 3 + seq % 4, shares, price)
+  const [line] = order.systemOrders
   order.exceptionDeals = createExceptionDemoDeals(order)
   if (pending) {
     order.remark = shares ? '成交回报待核对。' : '待确认上手方成交。'
@@ -394,7 +408,9 @@ function createExceptionSample({ pending, seq, date, orderNo }) {
     { operator: '交易员', time: order.processedAt, type: '转正常', content: '处理结果为' + result + '，有效成交 ' + formatCompletedDealQuantity(shares) },
     { operator: '交易员', time: date + ' 16:' + minute + ':12', type, content: '成交 ' + dealNo + '，' + detail },
   ]
-  applyCustomerDealRecords(order, shares ? [{ customerCode, dealNo, price, quantity: shares, systemOrderId: line.id }] : [])
+  applyCustomerDealRecords(order, order.exceptionDeals.filter(deal => deal.status === '已成交').map(deal => ({
+    customerCode, dealNo: deal.tradeNo, price: deal.filledPrice, quantity: deal.filledQuantity, systemOrderId: deal.systemOrderId,
+  })))
   return order
 }
 
@@ -1405,7 +1421,11 @@ async function refreshCustomerAccount() {
           <section v-if="bindingOnly" class="trs-instrument-overview workspace-panel" aria-label="标的概览">
             <div class="trs-instrument-identity">
               <div class="trs-instrument-name"><strong>{{ activeOrder.underlying }}</strong><span>{{ activeOrder.code }}</span></div>
-              <div class="trs-instrument-order"><span>{{ activeOrder.orderNo }}</span><span class="instruction-side" :class="activeOrder.direction === '卖出' ? 'is-sell' : 'is-buy'">{{ activeOrder.direction }}</span><span>{{ activeOrder.attribute }}</span></div>
+              <div class="trs-instrument-order">
+                <span>{{ activeOrder.orderNo }}</span>
+                <span class="trs-type-tag" :class="activeOrder.direction === '卖出' ? 'is-sell' : 'is-buy'">{{ activeOrder.direction }}</span>
+                <span class="trs-type-tag" :class="{ 'is-open': activeOrder.attribute === '开仓', 'is-close': activeOrder.attribute === '平仓' }">{{ activeOrder.attribute }}</span>
+              </div>
             </div>
             <div class="trs-instrument-metrics">
               <span>原始成交 <b>{{ formatCompletedDealQuantity(originalBindingQuantity) }}</b></span>
@@ -1737,7 +1757,12 @@ async function refreshCustomerAccount() {
 }
 .trs-instrument-identity { display: grid; gap: 6px; min-width: 0; }
 .trs-instrument-name, .trs-instrument-order { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.trs-instrument-order { margin: 0; }
+.trs-instrument-order { margin: 0; align-items: center; gap: 6px; }
+.trs-instrument-order .trs-type-tag.is-buy { background: var(--ft-color-buy); color: #fff; }
+.trs-instrument-order .trs-type-tag.is-sell { background: var(--ft-color-sell); color: #fff; }
+.trs-instrument-order .trs-type-tag:is(.is-open, .is-close) { background: transparent; border: 1px solid currentColor; padding-inline: 5px; }
+.trs-instrument-order .trs-type-tag.is-open { color: var(--ft-color-up); }
+.trs-instrument-order .trs-type-tag.is-close { color: var(--ft-color-down); }
 .trs-instrument-metrics { justify-content: flex-start; gap: 40px; margin: 0; }
 .trs-binding-workspace .trs-customer-summary > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 10px 12px 12px; min-height: 0; }
 .trs-binding-workspace .trs-customer-summary dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: baseline; gap: 8px; }

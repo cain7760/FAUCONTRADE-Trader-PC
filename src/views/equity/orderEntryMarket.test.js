@@ -13,7 +13,7 @@ import { defaultAlgorithmForMarket } from './orderAlgorithmDefaults.js'
 function setup(file, props, events = [], environment = {}) {
   const { descriptor } = parse(readFileSync(new URL(file, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'market-rules-test' }).content
-  const imports = { povParticipationError, povExecutionTimeError: (symbol, range) => povExecutionTimeError(symbol, range, new Date('2026-11-12T10:00:00+08:00')), tradingTimeErrorKey: 'faucon-demo-trading-time-error', isValidPovDuration, povParametersError: (symbol, params, _now, required) => povParametersError(symbol, params, new Date('2026-11-12T10:00:00+08:00'), required), povOrderTimeError: order => povOrderTimeError(order, new Date('2026-11-12T10:00:00+08:00')), resolvePovExecutionTime, executionDurationMinutes, ExecutionChannelField: {}, executionChannelFor, ExecutionTimeRange: {}, ExecutionAlgorithmTabs: {}, PovDeadline: {}, ...vue, ...marketRules, defaultAlgorithmForMarket, ArrowDown: {}, ArrowUp: {}, CircleClose: {}, InfoFilled: {},
+  const imports = { povParticipationError, povExecutionTimeError: (symbol, range) => povExecutionTimeError(symbol, range, new Date('2026-11-12T10:00:00+08:00')), tradingTimeErrorKey: 'faucon-demo-trading-time-error', isValidPovDuration, povParametersError: (symbol, params, _now, required) => povParametersError(symbol, params, new Date('2026-11-12T10:00:00+08:00'), required), povOrderTimeError: order => povOrderTimeError(order, new Date('2026-11-12T10:00:00+08:00')), resolvePovExecutionTime, executionDurationMinutes, InstrumentSearchHistory: {}, ExecutionChannelField: {}, executionChannelFor, ExecutionTimeRange: {}, ExecutionAlgorithmTabs: {}, PovDeadline: {}, ...vue, ...marketRules, defaultAlgorithmForMarket, ArrowDown: {}, ArrowUp: {}, CircleClose: {}, InfoFilled: {},
     ElMessage: { error: message => events.push(['error', message]), success() {} },
     money: String, number: String, formatPrice: String, globalTradingConfig: {}, useDialogShortcuts() {},
     BaseDialog: {}, PositionOrderDialog: {}, OrderContextOverview: {}, inject: (_key, fallback) => fallback, ...environment }
@@ -418,5 +418,19 @@ test('改单回填已有执行通道，只改通道也可提交', () => {
   assert.equal(form.canSubmit.value, true)
   form.submit()
   assert.equal(events.find(([name]) => name === 'submit')[1].executionChannel, 'counterparty')
+  scope.stop()
+})
+
+test('算法改单只调整执行时段也可提交，恢复原时段后取消变更', () => {
+  const scope = vue.effectScope()
+  const order = { ...a, id: 'schedule', type: 'limit', side: 'buy', quantity: 100,
+    algorithm: 'POV', algorithmParams: { hours: 1, minutes: 0, participation: 10, executionTime: ['10:00', '11:00'] } }
+  const props = vue.reactive({ symbol: a, account, brokerAccounts: [], order })
+  const form = scope.run(() => setup('./components/AmendOrderDialog.vue', props))
+  assert.equal(form.changed.value, false)
+  form.povExecutionTime.value = ['10:15', '11:15']
+  assert.equal(form.canSubmit.value, true)
+  form.povExecutionTime.value = ['10:00', '11:00']
+  assert.equal(form.changed.value, false)
   scope.stop()
 })

@@ -7,14 +7,13 @@ import CancelOrderIcon from '../../../components/trading/CancelOrderIcon.vue'
 import TradingTable from '../../../components/trading/TradingTable.vue'
 import { findInstructionSourceOrder } from '../trsOrderStore'
 import { fillTotals } from '../instructionException.js'
-import { canSendInstructionConfirmation } from '../instructionCustomerFeedback.js'
 import InstructionCustomerContext from './InstructionCustomerContext.vue'
 import { number, price as formatPrice } from '../variantData'
 
 const props = defineProps({
   order: { type: Object, required: true },
   accountLabel: String,
-  fillProgress: { type: Number, default: null },
+  fillProgressValue: { type: Function, required: true },
 })
 const emit = defineEmits(['close', 'save', 'cancel-trade'])
 const cancelVisible = ref(false)
@@ -35,9 +34,18 @@ function entry(record = {}) {
   }
 }
 const records = ref(props.order.customerDealRecords?.length ? props.order.customerDealRecords.map(entry) : [entry()])
-const canSendConfirmationEmail = computed(() => canSendInstructionConfirmation(props.order, records.value))
+const checkRequired = ref(false)
+const missing = value => !String(value ?? '').trim()
+function requiredField(value) {
+  return checkRequired.value && missing(value) ? { class: 'is-error', 'aria-invalid': 'true' } : {}
+}
 function sendConfirmationEmail() {
-  if (canSendConfirmationEmail.value) ElMessage.success('确认邮件已发送')
+  checkRequired.value = records.value.some(({ price, quantity }) => missing(price) || missing(quantity))
+  if (checkRequired.value) {
+    ElMessage.warning('请输入成交价格和成交数量')
+    return
+  }
+  ElMessage.success('确认邮件已发送')
 }
 const error = ref('')
 const recordList = ref(null)
@@ -47,8 +55,9 @@ const isSystemOrder = computed(() => props.order.orderType
   : props.order.executionType !== 'highTouch')
 const effectiveFills = computed(() => (props.order.exceptionDeals ?? props.order.deals ?? [execution.value])
   .filter(deal => deal.status !== '成交取消' && deal.filledQuantity > 0 && deal.filledPrice != null))
+const dealTotals = computed(() => fillTotals(effectiveFills.value))
 const averagePrice = computed(() => {
-  const { filledPrice } = fillTotals(effectiveFills.value)
+  const { filledPrice } = dealTotals.value
   return filledPrice == null ? '--' : formatPrice(filledPrice, props.order.market)
 })
 const systemDeals = computed(() => {
@@ -62,7 +71,11 @@ const systemDeals = computed(() => {
     filledQuantity: number(deal.filledQuantity),
   }))
 })
-const fillPercent = computed(() => props.fillProgress == null ? null : Math.round(props.fillProgress * 100))
+const filledShares = computed(() => isSystemOrder.value ? dealTotals.value.filledQuantity : execution.value.filledQuantity)
+const fillPercent = computed(() => {
+  const progress = props.fillProgressValue({ quantity: props.order.quantity, filledQuantity: filledShares.value })
+  return progress == null ? null : Math.round(progress * 100)
+})
 async function addRecord() {
   records.value.push(entry())
   await nextTick()
@@ -109,7 +122,7 @@ function confirmCancel() {
       <div class="instruction-deal-context">
         <strong class="instruction-deal-id">{{ order.name }} · {{ order.orderNo }}</strong>
         <div class="instruction-deal-fill">
-          <span>已成交 {{ number(execution.filledQuantity || 0) }} 股</span>
+          <span>已成交 {{ number(filledShares || 0) }} 股</span>
           <span class="instruction-deal-progress">
             成交进度
             <el-progress v-if="fillPercent != null" type="circle" :width="18" :stroke-width="2" :percentage="fillPercent"
@@ -137,8 +150,8 @@ function confirmCancel() {
             <span><i>*</i>成交价格</span><span><i>*</i>成交数量（股）</span><span></span>
           </div>
           <div v-for="(row, index) in records" :key="row.id" class="trs-customer-deal-editor-row instruction-deal-row">
-            <el-input v-model="row.price" aria-label="成交价格" placeholder="请输入" inputmode="decimal" />
-            <el-input v-model="row.quantity" aria-label="成交数量" placeholder="请输入" inputmode="numeric" />
+            <el-input v-model="row.price" v-bind="requiredField(row.price)" aria-label="成交价格" placeholder="请输入" inputmode="decimal" />
+            <el-input v-model="row.quantity" v-bind="requiredField(row.quantity)" aria-label="成交数量" placeholder="请输入" inputmode="numeric" />
             <button type="button" class="trs-deal-record-remove" :disabled="records.length === 1"
               :aria-label="`删除第 ${index + 1} 笔成交`" @click="records.splice(index, 1)">删除</button>
           </div>
@@ -148,7 +161,16 @@ function confirmCancel() {
       <section v-if="isSystemOrder" class="instruction-system-deal" aria-label="成交明细">
         <div class="instruction-deal-entry-heading">
           <h3>成交明细</h3>
-          <span>成交均价 <strong>{{ averagePrice }}</strong></span>
+          <div class="instruction-deal-fill">
+            <span>成交数量合计 <strong>{{ number(dealTotals.filledQuantity) }} 股</strong></span>
+            <span class="instruction-deal-progress">
+              成交进度
+              <el-progress v-if="fillPercent != null" type="circle" :width="18" :stroke-width="2" :percentage="fillPercent"
+                color="var(--el-color-primary)" :show-text="false" aria-label="成交进度" />
+              {{ fillPercent == null ? '--' : `${fillPercent}%` }}
+            </span>
+            <span>成交均价 <strong>{{ averagePrice }}</strong></span>
+          </div>
         </div>
         <TradingTable :data="systemDeals" :max-height="164" size="small" empty-text="暂无系统成交">
           <el-table-column prop="code" label="标的代码" min-width="80" />
@@ -162,7 +184,7 @@ function confirmCancel() {
     </form>
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
-      <el-button :disabled="!canSendConfirmationEmail" @click="sendConfirmationEmail">发送交易确认邮件</el-button>
+      <el-button @click="sendConfirmationEmail">发送交易确认邮件</el-button>
       <el-button type="primary" native-type="submit" form="instruction-deal-form">反馈客户</el-button>
     </template>
   </BaseDialog>
@@ -239,7 +261,7 @@ function confirmCancel() {
   min-width: 0;
   margin-top: 14px;
 }
-.instruction-system-deal .instruction-deal-entry-heading { margin-bottom: 8px; font-size: 12px; }
+.instruction-system-deal .instruction-deal-entry-heading { flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
 .instruction-system-deal .instruction-deal-entry-heading span { color: var(--el-text-color-secondary); }
 .instruction-system-deal .instruction-deal-entry-heading strong { margin-left: 4px; color: var(--el-text-color-primary); }
 .instruction-system-deal .trading-table { border: 1px solid var(--el-border-color-lighter); }
@@ -284,6 +306,9 @@ function confirmCancel() {
   top: 0;
   height: var(--entry-heading-height);
   background: #202226;
+}
+.instruction-deal-row .el-input.is-error :deep(.el-input__wrapper) {
+  box-shadow: inset 0 0 0 1px #d84e57;
 }
 .instruction-deal-record-list .instruction-deal-row { height: var(--entry-row-height); }
 .trs-customer-deal-editor-head,

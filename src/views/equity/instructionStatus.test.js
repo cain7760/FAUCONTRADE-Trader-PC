@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canSendInstructionConfirmation, projectInstructionPositions } from './instructionCustomerFeedback.js'
+import { readFileSync } from 'node:fs'
+import { projectInstructionPositions } from './instructionCustomerFeedback.js'
 import { canRecordInstructionDeal, instructionStatusLabel, instructionStatuses } from './instructionStatus.js'
 
 test('指令状态字典按编码显示，且不包含未编码状态', () => {
@@ -70,15 +71,10 @@ test('没有底仓时取消反馈移除该笔新建持仓', () => {
   assert.deepEqual(projectInstructionPositions([], [order]), [])
 })
 
-test('发送交易确认邮件要求未取消且每条成交价格和数量都为正数', () => {
-  const order = { status: '全成' }
-  const valid = { price: '6.39', quantity: '100' }
-  assert.equal(canSendInstructionConfirmation(order, [valid]), true)
-  for (const status of ['交易取消', '取消交易']) {
-    assert.equal(canSendInstructionConfirmation({ status }, [valid]), false)
-  }
-  assert.equal(canSendInstructionConfirmation(order, []), false)
-  for (const invalid of [{ price: '0' }, { price: '-6.39' }, { price: 'Infinity' }, { quantity: '' }, { quantity: '0' }, { quantity: '-1' }]) {
-    assert.equal(canSendInstructionConfirmation(order, [valid, { ...valid, ...invalid }]), false)
-  }
+test('发送交易确认邮件按钮保持可点击，缺少价格或数量时先提示补填', () => {
+  const dialog = readFileSync(new URL('./components/InstructionCustomerDealDialog.vue', import.meta.url), 'utf8')
+  const button = dialog.match(/<el-button\b[^>]*>发送交易确认邮件<\/el-button>/)?.[0]
+  assert.match(button, /@click="sendConfirmationEmail"/)
+  assert.doesNotMatch(button, /disabled|native-type="submit"/)
+  assert.match(dialog, /ElMessage\.warning\('请输入成交价格和成交数量'\)\s*return\s*\}\s*ElMessage\.success\('确认邮件已发送'\)/)
 })

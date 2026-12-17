@@ -51,4 +51,5 @@ function submit(order) {
 <style>
 .close-position-overview { --order-overview-columns: repeat(4, minmax(max-content, 1fr)); }
 .variants-app .close-dialog .cp-layout{max-height:calc(100vh - var(--ft-dialog-top) - 60px);overflow-y:auto}
+.variants-app .close-dialog .order-account-block .el-select__wrapper.is-disabled .el-select__suffix{display:none}
 </style>
