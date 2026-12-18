@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { money, price as formatPrice } from '../variantData'
 import { currencyFor, sharesWithUnit } from '../tradingPresentation'
 import { findInstructionSourceOrder, instructionCustomerOrders } from '../trsOrderStore'
@@ -9,7 +9,16 @@ const { order, accountLabel } = defineProps({
   order: { type: Object, required: true },
   accountLabel: String,
 })
+const tabs = ['下单信息', '成交明细']
+const activeTab = ref(tabs[0])
+const showDeals = computed(() => activeTab.value === tabs[1])
 const chosenCustomer = defineModel('allocationCustomer', { type: String, default: '' })
+function switchTab(event) {
+  activeTab.value = showDeals.value ? tabs[0] : tabs[1]
+  const button = event.currentTarget
+  const next = button.nextElementSibling || button.previousElementSibling
+  next.focus()
+}
 const htOrders = computed(instructionCustomerOrders)
 const sourceOrder = computed(() => findInstructionSourceOrder(order, htOrders.value))
 const allocations = computed(() => order.customerDealRecords ?? [])
@@ -46,18 +55,27 @@ const amountOrder = computed(() => matchingSource.value ? matchingSource.value.o
 
 <template>
   <div class="instruction-customer-context">
-    <section class="trs-customer-summary" aria-label="客户信息">
+    <section class="trs-customer-summary" aria-label="指令信息">
       <header>
-        <h3>客户及下单信息</h3>
-        <el-select v-if="customerCodes.length > 1" :model-value="customerCode" class="allocation-customer-select" size="small"
+        <nav v-if="$slots.deals" class="positions-tabs" role="tablist" aria-label="指令信息">
+          <button v-for="tab in tabs" :key="tab" type="button" role="tab"
+            :class="{ active: activeTab === tab }" :aria-selected="activeTab === tab"
+            :tabindex="activeTab === tab ? 0 : -1" aria-controls="instruction-info-panel"
+            @click="activeTab = tab"
+            @keydown.left.right.prevent="switchTab">{{ tab }}</button>
+        </nav>
+        <h3 v-else>下单信息</h3>
+        <slot v-if="showDeals" name="deal-summary" />
+        <el-select v-else-if="customerCodes.length > 1" :model-value="customerCode" class="allocation-customer-select" size="small"
           aria-label="查看分配客户" @change="chosenCustomer = $event">
           <el-option v-for="(code, index) in customerCodes" :key="code" :label="customerForCode(code)?.customer || `客户 ${index + 1}`" :value="code" />
         </el-select>
       </header>
     </section>
 
-    <div class="trs-summary-panels">
-      <section class="trs-summary-panel" aria-label="客户下单信息">
+    <div id="instruction-info-panel" class="trs-summary-panels" :role="$slots.deals ? 'tabpanel' : undefined" :aria-label="activeTab">
+      <slot v-if="showDeals" name="deals" />
+      <section v-else class="trs-summary-panel" aria-label="客户下单信息">
         <div class="trs-description-scroll">
           <TrsCustomerOrderInfo :active-order="customerOrder" :split-input-label="amountOrder ? '订单金额' : '订单数量'" :is-amount-order="amountOrder">
             <template #before-order>
@@ -81,6 +99,19 @@ const amountOrder = computed(() => matchingSource.value ? matchingSource.value.o
 <style scoped>
 .trs-numeric { font-family: var(--ft-font-numeric); }
 .allocation-customer-select { width: 136px; }
+.trs-customer-summary > header {
+  height: auto;
+  min-height: 38px;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.positions-tabs {
+  height: 38px;
+  gap: 20px;
+  padding: 0;
+  border: 0;
+}
+.positions-tabs > button { font: inherit; font-size: 12px; cursor: pointer; }
 .trs-summary-panels {
   grid-template-columns: minmax(0, 1fr);
   min-height: 0;
@@ -98,8 +129,11 @@ const amountOrder = computed(() => matchingSource.value ? matchingSource.value.o
   border: 0;
   border-radius: 0;
 }
+.trs-summary-panels :deep(.el-table__inner-wrapper::before) { display: none; }
 .trs-description-scroll :deep(table) { table-layout: fixed; }
 .trs-description-scroll :deep(th) { width: 18%; }
+.trs-description-scroll :deep(tr > :last-child) { border-right: 0; }
+.trs-description-scroll :deep(tbody:last-of-type > tr:last-child > *) { border-bottom: 0; }
 .trs-description-scroll :deep(th),
 .trs-description-scroll :deep(td) {
   box-sizing: border-box;

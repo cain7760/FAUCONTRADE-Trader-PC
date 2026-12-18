@@ -79,7 +79,9 @@ const fillPercent = computed(() => {
 async function addRecord() {
   records.value.push(entry())
   await nextTick()
-  if (recordList.value) recordList.value.scrollTop = recordList.value.scrollHeight
+  const row = recordList.value?.lastElementChild
+  row?.scrollIntoView({ block: 'nearest' })
+  row?.querySelector('input:placeholder-shown')?.focus({ preventScroll: true })
 }
 function save() {
   error.value = ''
@@ -132,7 +134,30 @@ function confirmCancel() {
         </div>
       </div>
       <InstructionCustomerContext v-model:allocation-customer="allocationCustomer" class="instruction-deal-customer-context"
-        :order="order" :account-label="accountLabel" />
+        :order="order" :account-label="accountLabel">
+        <template v-if="isSystemOrder" #deal-summary>
+          <div class="instruction-deal-fill instruction-deal-totals">
+            <span>成交数量合计 <strong>{{ number(dealTotals.filledQuantity) }} 股</strong></span>
+            <span class="instruction-deal-progress">
+              成交进度
+              <el-progress v-if="fillPercent != null" type="circle" :width="18" :stroke-width="2" :percentage="fillPercent"
+                color="var(--el-color-primary)" :show-text="false" aria-label="成交进度" />
+              {{ fillPercent == null ? '--' : `${fillPercent}%` }}
+            </span>
+            <span>成交均价 <strong>{{ averagePrice }}</strong></span>
+          </div>
+        </template>
+        <template v-if="isSystemOrder" #deals>
+          <TradingTable :data="systemDeals" :height="238" size="small" empty-text="暂无系统成交">
+            <el-table-column prop="code" label="标的代码" min-width="80" />
+            <el-table-column prop="name" label="简称" min-width="90" show-overflow-tooltip />
+            <el-table-column prop="instructionPrice" label="指令价格" min-width="80" align="right" />
+            <el-table-column prop="side" label="方向" min-width="56" />
+            <el-table-column prop="instructionQuantity" label="指令数量" min-width="80" align="right" />
+            <el-table-column prop="filledQuantity" label="成交数量" min-width="80" align="right" />
+          </TradingTable>
+        </template>
+      </InstructionCustomerContext>
       <div class="instruction-deal-entry-heading">
         <h3>录入成交</h3>
         <div class="instruction-deal-entry-actions">
@@ -158,29 +183,6 @@ function confirmCancel() {
         </div>
         <p v-if="error" class="trs-action-validation is-error" role="alert">{{ error }}</p>
       </div>
-      <section v-if="isSystemOrder" class="instruction-system-deal" aria-label="成交明细">
-        <div class="instruction-deal-entry-heading">
-          <h3>成交明细</h3>
-          <div class="instruction-deal-fill">
-            <span>成交数量合计 <strong>{{ number(dealTotals.filledQuantity) }} 股</strong></span>
-            <span class="instruction-deal-progress">
-              成交进度
-              <el-progress v-if="fillPercent != null" type="circle" :width="18" :stroke-width="2" :percentage="fillPercent"
-                color="var(--el-color-primary)" :show-text="false" aria-label="成交进度" />
-              {{ fillPercent == null ? '--' : `${fillPercent}%` }}
-            </span>
-            <span>成交均价 <strong>{{ averagePrice }}</strong></span>
-          </div>
-        </div>
-        <TradingTable :data="systemDeals" :max-height="164" size="small" empty-text="暂无系统成交">
-          <el-table-column prop="code" label="标的代码" min-width="80" />
-          <el-table-column prop="name" label="简称" min-width="90" show-overflow-tooltip />
-          <el-table-column prop="instructionPrice" label="指令价格" min-width="80" align="right" />
-          <el-table-column prop="side" label="方向" min-width="56" />
-          <el-table-column prop="instructionQuantity" label="指令数量" min-width="80" align="right" />
-          <el-table-column prop="filledQuantity" label="成交数量" min-width="80" align="right" />
-        </TradingTable>
-      </section>
     </form>
     <template #footer>
       <el-button @click="emit('close')">关闭</el-button>
@@ -248,8 +250,7 @@ function confirmCancel() {
   justify-content: space-between;
   gap: 8px;
 }
-.instruction-deal-entry-heading h3,
-.instruction-system-deal h3 {
+.instruction-deal-entry-heading h3 {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
@@ -257,14 +258,9 @@ function confirmCancel() {
 .trs-customer-deal-editor {
   padding: 12px 0 0;
 }
-.instruction-system-deal {
-  min-width: 0;
-  margin-top: 14px;
-}
-.instruction-system-deal .instruction-deal-entry-heading { flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
-.instruction-system-deal .instruction-deal-entry-heading span { color: var(--el-text-color-secondary); }
-.instruction-system-deal .instruction-deal-entry-heading strong { margin-left: 4px; color: var(--el-text-color-primary); }
-.instruction-system-deal .trading-table { border: 1px solid var(--el-border-color-lighter); }
+.instruction-deal-totals { padding-block: 6px; }
+.instruction-deal-totals span { font-size: 12px; color: var(--el-text-color-secondary); }
+.instruction-deal-totals strong { margin-left: 4px; color: var(--el-text-color-primary); }
 .instruction-deal-record-list .trs-customer-deal-editor-head i { margin: 0 4px 0 0; }
 .instruction-deal-entry-actions {
   display: flex;
@@ -297,7 +293,7 @@ function confirmCancel() {
   display: grid;
   align-content: start;
   gap: var(--entry-row-gap);
-  max-height: calc(var(--entry-heading-height) + 3 * (var(--entry-row-height) + var(--entry-row-gap)));
+  max-height: calc(var(--entry-heading-height) + 5 * (var(--entry-row-height) + var(--entry-row-gap)));
   overflow-y: auto;
 }
 .instruction-deal-record-list .trs-customer-deal-editor-head {

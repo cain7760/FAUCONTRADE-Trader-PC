@@ -102,12 +102,16 @@ export function updateExceptionDraft(row, field, value) {
   row[field] = value
 }
 
+export function exceptionQuantityError(order, line, total) {
+  const limit = Math.min(line.quantity, order.quantity - order.filledQuantity + (line.filledQuantity || 0))
+  return total > limit ? '成交数量合计不能超过 ' + limit.toLocaleString('zh-CN') + ' 股。' : ''
+}
+
 // 按整批结果校验，允许同一委托的多笔成交互相调配数量。
 export function adjustExceptionDeals(order, line, drafts, quote) {
   const originals = new Map(order.deals.map(deal => [deal.index, deal]))
   const changes = []
   const deals = [...order.deals]
-  const limit = Math.min(line.quantity, order.quantity - order.filledQuantity + (line.filledQuantity || 0))
   let total = line.filledQuantity || 0
   for (const [index, draft] of drafts.entries()) {
     const previous = originals.get(draft.index)
@@ -143,6 +147,7 @@ export function adjustExceptionDeals(order, line, drafts, quote) {
     if (previous) deals[deals.indexOf(previous)] = updated
     else deals.push(updated)
   }
-  if (total > limit) return { error: '成交数量合计不能超过 ' + limit.toLocaleString('zh-CN') + ' 股。' }
+  const error = exceptionQuantityError(order, line, total)
+  if (error) return { error }
   return { changes, deals }
 }
